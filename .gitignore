@@ -1,0 +1,9 @@
+tracker
+peer1/peer
+peer2/peer
+peer3/peer
+torrents/
+peer*/shared/
+peer*/cache/
+peer*/*.cfg
+sconfig
