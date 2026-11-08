@@ -1,10 +1,11 @@
-# CS 4390 Computer Networks – P2P File Sharing: Midterm Report
+# CS 4390 Computer Networks – P2P File Sharing: Midterm Report -- *Only a Draft*
 
 **Group members (sorted by last name):**
-1. LASTNAME1, Firstname1
-2. LASTNAME2, Firstname2
-3. LASTNAME3, Firstname3
-4. LASTNAME4, Firstname4
+1. Shenoj, Shriya
+2. Komaragiri, Akshaya
+3. Gudipati, Sanvi
+4. Desai, Suha
+5. Haider, Khadija
 
 ## 1. What has been done
 * **Tracker server (tracker.c)** – multi-threaded TCP server (one worker thread per connection). Reads port and shared directory from `sconfig`. Implements `createtracker`, `updatetracker`, `REQ LIST` and `GET filename.track` with the exact message formats from the spec (`succ/fail/ferr`, `<REP LIST X>`, `<REP GET BEGIN>` ... `<REP GET END md5>`). Creates and updates `.track` files (peer list with timestamps; dead peers removed).
