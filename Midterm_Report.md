@@ -1,5 +1,3 @@
-Here is the complete Midterm Checkpoint Report formatted with proper Markdown headings (`#`, `##`) and bullet points (`*`):
-
 ```markdown
 # CS 4390 P2P File Sharing – Project – Midterm Checkpoint Report
 
