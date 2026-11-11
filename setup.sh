@@ -4,7 +4,14 @@
 #   Same machine test : ./setup.sh               (tracker IP = 127.0.0.1)
 #   Two-machine demo  : ./setup.sh 192.168.1.20  (IP of the machine running ./tracker)
 # Run it on BOTH machines with the same tracker IP.
-TRACKER_IP=${1:-127.0.0.1}
+if [ -z "$1" ]; then
+    echo "Error: Tracker IP not provided!"
+    echo "Usage for single machine : ./setup.sh 127.0.0.1"
+    echo "Usage for two-machine    : ./setup.sh <TRACKER_IP>"
+    exit 1
+fi 
+
+TRACKER_IP=$1
 TRACKER_PORT=3490
 
 # tracker config: line1 = port, line2 = shared dir for .track files

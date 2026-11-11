@@ -83,17 +83,51 @@ static int connect_to(const char *ip, int port)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+
     struct sockaddr_in a;
     memset(&a, 0, sizeof a);
     a.sin_family = AF_INET;
     a.sin_port = htons(port);
     if (inet_pton(AF_INET, ip, &a.sin_addr) != 1) { close(fd); return -1; }
+
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    int flags = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    int res = connect(fd, (struct sockaddr *)&a, sizeof a);
+    if (res < 0 && errno == EINPROGRESS) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        // 5 second connection timeout
+        struct timeval tv = { 5, 0 }; 
+        res = select(fd + 1, NULL, &wfds, NULL, &tv);
+        if (res > 0) {
+            int err = 0;
+            socklen_t elen = sizeof err;
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) < 0 || err != 0) {
+                close(fd);
+                return -1;
+            }
+        } else {
+            // Timeout or error
+            close(fd); 
+            return -1;
+        }
+    } else if (res < 0) {
+        close(fd);
+        return -1;
+    }
+
+    // Restore blocking mode for future read/write helpers
+    fcntl(fd, F_SETFL, flags);
+
+    // Apply socket-level read/write timeouts for data phase
     struct timeval tv = { 5, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-    if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return -1; }
+
     return fd;
 }
 
