@@ -22,8 +22,9 @@
 #include <sys/stat.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <sys/time.h>
 
-#define PEER_TIMEOUT 1800   /* seconds without an update => peer considered dead */
+#define PEER_TIMEOUT 1800   /* if seconds pass without an update, can assume peer is dead */
 
 static int  server_port = 3490;
 static char shared_dir[256] = "torrents";
