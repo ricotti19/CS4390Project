@@ -464,20 +464,29 @@ static int download_file(const char *trackpath)
     }
     if (rename(part, final_path) != 0) { perror("rename"); return -1; }
 
-    char md5[40];
-    if (md5_file(final_path, md5) == 0 && strcasecmp(md5, t.md5) == 0)
+    char md5[40] = "";
+    int md5_ok = (md5_file(final_path, md5) == 0 && strcasecmp(md5, t.md5) == 0);
+    if (md5_ok){
         printf("File %s download complete, MD5 verified (%s)\n", t.name, md5);
-    else
+        remove(trackpath);
+        char msg[MAX_LINE], rep[MAX_LINE];
+        snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d", t.name, t.size, my_ip, my_port);
+        if (tracker_cmd(msg, rep, sizeof rep) == 0) printf("[tracker] %s\n", rep);
+            return 0;
+        }
+    else{
         printf("File %s download complete but MD5 does NOT match tracker (got %s, want %s)\n",
-               t.name, md5, t.md5);
+        t.name, md5, t.md5);
+        remove(part);
+        remove(final_path);
+        return -1;
+    }
 
-    remove(trackpath);   
+
+      
 
     /* We now have the whole file and tell the tracker we are a seed too */
-    char msg[MAX_LINE], rep[MAX_LINE];
-    snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d", t.name, t.size, my_ip, my_port);
-    if (tracker_cmd(msg, rep, sizeof rep) == 0) printf("[tracker] %s\n", rep);
-    return 0;
+
 }
 
 /* ====================== manual commands ====================== */
