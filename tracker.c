@@ -2,7 +2,7 @@
  * tracker.c - multi-threaded tracker server for the P2P file sharing project
  *
  * Config file "sconfig":   line 1 = port number, line 2 = shared directory
- * Commands handled (each connection = one request, served by its own thread):
+ * Commands handled :
  *   <REQ LIST>
  *   <GET filename.track>
  *   <createtracker filename filesize description md5 ip-address port-number>
@@ -24,13 +24,12 @@
 
 static int  server_port = 3490;
 static char shared_dir[256] = "torrents";
-static pthread_mutex_t file_lock = PTHREAD_MUTEX_INITIALIZER;  /* guards .track files */
+static pthread_mutex_t file_lock = PTHREAD_MUTEX_INITIALIZER;  
 
 typedef struct { int fd; char ip[INET_ADDRSTRLEN]; } conn_t;
 
 /* ---------- small helpers ---------- */
 
-/* printf-style reply to the peer */
 static void reply(int fd, const char *fmt, ...)
 {
     char buf[MAX_LINE];
@@ -70,8 +69,7 @@ static int all_digits(const char *s)
 }
 
 /* ---------- createtracker ---------- */
-/* args: filename filesize description... md5 ip port
- * Parsed from both ends so a description containing spaces still works. */
+
 static void handle_createtracker(int fd, char *args, const char *client)
 {
     char *tok[64];
@@ -108,7 +106,7 @@ static void handle_createtracker(int fd, char *args, const char *client)
         reply(fd, "<createtracker fail>\n");
         return;
     }
-    /* Tracker file format from the project description */
+    /* Tracker file format */
     fprintf(f, "Filename: %s\n", fname);
     fprintf(f, "Filesize: %s\n", size_s);
     fprintf(f, "Description: %s\n", desc);
@@ -124,8 +122,7 @@ static void handle_createtracker(int fd, char *args, const char *client)
 
 /* ---------- updatetracker ---------- */
 
-/* Add/refresh peer ip:port in tracker file, drop dead peers.
- * Returns 0 on success, -1 on error. Caller holds file_lock. */
+/* Add/refresh peer ip:port in tracker file and drop dead peers. */
 static int update_track(const char *path, const char *ip, int port,
                         long long s, long long e)
 {
@@ -142,13 +139,15 @@ static int update_track(const char *path, const char *ip, int port,
     while (fgets(line, sizeof line, f)) {
         char pip[64]; int pport; long long ps, pe; long pts;
         if (parse_peer_line(line, pip, &pport, &ps, &pe, &pts)) {
-            if (!strcmp(pip, ip) && pport == port) {      /* same peer: refresh */
+             /* same peer: refresh */
+            if (!strcmp(pip, ip) && pport == port) {     
                 if (!found)
                     fprintf(o, "%s:%d:%lld:%lld:%ld\n", ip, port, s, e, (long)now);
                 found = 1;
                 continue;
             }
-            if (now - pts > PEER_TIMEOUT) {                /* dead peer: remove */
+             /* dead peer: remove */
+            if (now - pts > PEER_TIMEOUT) {               
                 printf("[tracker] removed dead peer %s:%d\n", pip, pport);
                 continue;
             }
@@ -276,7 +275,7 @@ static void handle_get(int fd, const char *name, const char *client)
     printf("[tracker] GET %s served to %s\n", name, client);
 }
 
-/* ---------- worker thread: one request per connection ---------- */
+/* ---------- worker thread--------- */
 
 static void *worker(void *arg)
 {
@@ -307,7 +306,8 @@ static void *worker(void *arg)
             printf("[tracker] unknown request from %s: %s\n", c->ip, line);
         }
     }
-    close(c->fd);   /* worker serves one request then terminates the connection */
+    /* worker serves one request then terminates the connection */
+    close(c->fd);   
     free(c);
     return NULL;
 }
@@ -334,8 +334,7 @@ int main(void)
     memset(&server_addr, 0, sizeof server_addr);
     server_addr.sin_family = AF_INET;
     server_addr.sin_port = htons(server_port);
-    server_addr.sin_addr.s_addr = htonl(INADDR_ANY);   /* NOTE: htonl, not htons */
-
+    server_addr.sin_addr.s_addr = htonl(INADDR_ANY);   
     if (bind(sockid, (struct sockaddr *)&server_addr, sizeof server_addr) < 0) {
         perror("bind");
         return 1;
@@ -357,8 +356,8 @@ int main(void)
         if (!c) { close(fd); continue; }
         c->fd = fd;
         inet_ntop(AF_INET, &client_addr.sin_addr, c->ip, sizeof c->ip);
-
-        pthread_t tid;   /* new worker thread per connection */
+         /* new worker thread per connection */
+        pthread_t tid;  
         if (pthread_create(&tid, NULL, worker, c) != 0) {
             close(fd);
             free(c);
