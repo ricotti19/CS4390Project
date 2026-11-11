@@ -1,4 +1,6 @@
 /*
+ * Concept: matchmaker, in the sense it doesn't directly interact with the shared files, but rather keeps 1 small text file / shared file in torrents/, listing who has what
+ * Peers ask tracker : "who has this file?" and then download from each other
  * tracker.c - multi-threaded tracker server for the P2P file sharing project
  *
  * Config file "sconfig":   line 1 = port number, line 2 = shared directory
@@ -8,6 +10,7 @@
  *   <createtracker filename filesize description md5 ip-address port-number>
  *   <updatetracker filename start_bytes end_bytes ip-address port-number>
  */
+
 #define _GNU_SOURCE
 #include "common.h"
 #include <pthread.h>
@@ -284,6 +287,13 @@ static void *worker(void *arg)
 
     if (read_line(c->fd, line, sizeof line) > 0) {
         strip_brackets(line);
+
+        char *leadingSp = line;
+        while (isspace(unsigned char)*leadingSp)) 
+            leadingSp++;
+        memmove(line, leadingSp, strlen(leadingSp) + 1);
+        
+        
         char *sp = strchr(line, ' ');
         char *rest = sp ? sp + 1 : line + strlen(line);
         int cmdlen = sp ? (int)(sp - line) : (int)strlen(line);
@@ -304,6 +314,7 @@ static void *worker(void *arg)
             handle_updatetracker(c->fd, rest, c->ip);
         } else {
             printf("[tracker] unknown request from %s: %s\n", c->ip, line);
+            reply(c->fd, "<Unknown command>\n");
         }
     }
     /* worker serves one request then terminates the connection */
@@ -355,6 +366,13 @@ int main(void)
         conn_t *c = malloc(sizeof *c);
         if (!c) { close(fd); continue; }
         c->fd = fd;
+
+        struct timeval timeout = { 10, 0 };
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
+        /* socket, level, option a)name, b)value, c)length 
+        *returns -1 on error, 0 otherwise  */
+        
+        
         inet_ntop(AF_INET, &client_addr.sin_addr, c->ip, sizeof c->ip);
          /* new worker thread per connection */
         pthread_t tid;  
