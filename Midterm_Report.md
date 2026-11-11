@@ -1,4 +1,3 @@
-```markdown
 # CS 4390 P2P File Sharing – Project – Midterm Checkpoint Report
 
 ## Group Members
@@ -31,5 +30,3 @@
 * [Oracle Architecture Documentation](https://docs.oracle.com/cd/E19048-01/chorus5/806-6897/architecture-9/index.html)
 * MD5 uses the system `md5sum`/`md5` tool.
 * [Linux `md5sum` manual](https://man7.org/linux/man-pages/man1/md5sum.1.html)
-
-```
