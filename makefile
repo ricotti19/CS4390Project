@@ -6,7 +6,8 @@ CFLAGS  = -Wall -Wextra -O2 -pthread
 
 PEERS   = peer1 peer2 peer3
 
-PEER_BINS = $(addsuffix /peer,$(PEERS))		# build each peer binary as its own target
+# build each peer binary as its own target
+PEER_BINS = $(addsuffix /peer,$(PEERS))		
 
 all: tracker peers
 
