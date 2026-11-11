@@ -14,7 +14,7 @@
 #include <sys/socket.h>
 
 #define MAX_LINE   4096
-/* max data chunk size */
+
 #define CHUNK_SIZE 1024        
 
 #ifndef MSG_NOSIGNAL
@@ -31,8 +31,8 @@ static inline int write_full(int fd, const void *buf, size_t n)
     const char *p = buf;
     while (n > 0) {
         ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
-        if (w < 0) {
-            if (errno == EINTR) continue;
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
             return -1;
         }
         p += w;
