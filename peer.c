@@ -3,18 +3,18 @@
  *
  * Threads:
  *   - main thread     : interactive prompt (manual commands for testing/demo)
- *   - server thread   : listens on our port, serves file chunks to other peers
- *   - updater thread  : periodically sends updatetracker for each shared file
+ *   - server thread   : listens on our port and serves file chunks to other peers
+ *   - updater thread  : occasionally sends updatetracker for each shared file
  *   - downloader      : DL_THREADS worker threads fetch different 1024-byte
- *                       segments (possibly from different peers) in parallel
+ *                       segments (could be from different peers) in parallel
  *
- * Config files (in the current directory):
+ * Config files:
  *   clientThreadConfig.cfg : line1 tracker port, line2 tracker IP,
  *                            last line = updatetracker interval (seconds)
  *   serverThreadConfig.cfg : line1 our listening port, last line = shared folder
  *
- * Peer <-> peer chunk protocol (our design, spec only fixes the limit):
- *   request : <GET filename start_byte chunk_size>\n      (chunk_size <= 1024)
+ * Peer to peer chunk protocol 
+ *   request : <GET filename start_byte chunk_size>\n      
  *   reply   : <GET ok N>\n  followed by N raw bytes
  *             <GET invalid>\n  if chunk_size > 1024 or request is bad
  */
@@ -37,14 +37,14 @@
 
 static char tracker_ip[64] = "127.0.0.1";
 static int  tracker_port = 3490;
-static int  update_interval = 900;           /* 15 minutes by default */
+static int  update_interval = 900;           
 static int  my_port = 4001;
 static char my_ip[64] = "127.0.0.1";
 static char shared_dir[256] = "shared";
 
 /* ====================== configuration ====================== */
 
-/* Read non-empty lines of a file; returns count (up to max). */
+/* Read non-empty lines of a file and return count  */
 static int read_cfg(const char *path, char lines[][256], int max)
 {
     FILE *f = fopen(path, "r");
@@ -97,8 +97,7 @@ static int connect_to(const char *ip, int port)
     return fd;
 }
 
-/* Find our own IP: the local address of a UDP socket "connected" to the tracker
- * (no packets are actually sent). */
+
 static void detect_my_ip(void)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -115,7 +114,7 @@ static void detect_my_ip(void)
     close(fd);
 }
 
-/* Connect to the tracker and send "<msg>\n". Returns socket or -1. */
+/* Connect to the tracker and send "<msg>\n". */
 static int tracker_open(const char *msg)
 {
     int fd = connect_to(tracker_ip, tracker_port);
@@ -136,7 +135,7 @@ static int tracker_cmd(const char *msg, char *reply, size_t n)
     return r < 0 ? -1 : 0;
 }
 
-/* ====================== peer server (serves chunks) ====================== */
+/* ====================== peer server ====================== */
 
 typedef struct { int fd; char ip[INET_ADDRSTRLEN]; } conn_t;
 
@@ -154,7 +153,7 @@ static void *serve_conn(void *arg)
         long long start = -1, size = -1;
         int ok = (n == 4 && !strcasecmp(tok[0], "GET") && safe_name(tok[1]));
         if (ok) { start = atoll(tok[2]); size = atoll(tok[3]); }
-        /* enforce the 1024-byte upper limit strictly */
+        /* 1024-byte upper limit */
         if (!ok || size <= 0 || size > CHUNK_SIZE || start < 0) {
             write_full(c->fd, "<GET invalid>\n", 14);
             continue;
@@ -173,7 +172,6 @@ static void *serve_conn(void *arg)
         close(ffd);
         if (got != size) { write_full(c->fd, "<GET invalid>\n", 14); continue; }
 
-        /* header + data in ONE write (avoids Nagle/delayed-ACK stalls) */
         char out[CHUNK_SIZE + 64];
         int hl = snprintf(out, 64, "<GET ok %lld>\n", size);
         memcpy(out + hl, data, (size_t)size);
@@ -223,7 +221,7 @@ static void *server_thread(void *arg)
     return NULL;
 }
 
-/* ====================== updatetracker (periodic) ====================== */
+/* ====================== updatetracker ====================== */
 
 static void send_updates(void)
 {
@@ -233,7 +231,7 @@ static void send_updates(void)
     while ((de = readdir(d)) != NULL) {
         size_t l = strlen(de->d_name);
         if (!safe_name(de->d_name)) continue;
-        if (l > 5 && !strcmp(de->d_name + l - 5, ".part")) continue;   /* incomplete */
+        if (l > 5 && !strcmp(de->d_name + l - 5, ".part")) continue;   
         if (l > 6 && !strcmp(de->d_name + l - 6, ".track")) continue;
         char path[600];
         snprintf(path, sizeof path, "%s/%s", shared_dir, de->d_name);
@@ -281,7 +279,7 @@ static int parse_track(const char *path, track_t *t)
     char line[MAX_LINE];
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = '\0';
-        if (line[0] == '#' || line[0] == '\0') continue;   /* comments ignored */
+        if (line[0] == '#' || line[0] == '\0') continue;  
         peer_t p;
         if (!strncmp(line, "Filename:", 9)) sscanf(line + 9, "%255s", t->name);
         else if (!strncmp(line, "Filesize:", 9)) t->size = atoll(line + 9);
@@ -309,7 +307,7 @@ typedef struct {
 
 static int is_self(const peer_t *p) { return p->port == my_port && !strcmp(p->ip, my_ip); }
 
-/* Ask one peer for one chunk. Returns 0 on success. */
+/* Ask one peer for one chunk.*/
 static int fetch_chunk(int fd, const char *name, long long off, int len, char *buf)
 {
     char req[512], line[128];
@@ -343,14 +341,16 @@ static void *dl_worker(void *arg)
         long long off = seg * CHUNK_SIZE;
         int len = (t->size - off < CHUNK_SIZE) ? (int)(t->size - off) : CHUNK_SIZE;
         int ok = 0;
-
-        for (int i = 0; i < t->n && !ok; i++) {      /* peers sorted newest first */
+        /* peers sorted newest first */
+        for (int i = 0; i < t->n && !ok; i++) {      
             peer_t *p = &t->peers[i];
             if (dead[i] || is_self(p)) continue;
-            if (p->start > off || p->end < off + len) continue;   /* peer lacks segment */
+            /* peer lacks segment */
+            if (p->start > off || p->end < off + len) continue;   
             if (fds[i] < 0) {
                 fds[i] = connect_to(p->ip, p->port);
-                if (fds[i] < 0) {                    /* stale tracker entry: skip peer */
+                 /* if stale tracker entry we skip peer*/
+                if (fds[i] < 0) {                   
                     dead[i] = 1;
                     printf("[download] cannot connect to %s:%d, trying other peers\n", p->ip, p->port);
                     continue;
@@ -385,10 +385,10 @@ static void *dl_worker(void *arg)
     return NULL;
 }
 
-/* Download the file described by a (cached) tracker file. */
+
 static int download_file(const char *trackpath)
 {
-    static track_t t;   /* big: keep off the stack (only one download at a time) */
+    static track_t t;  
     if (parse_track(trackpath, &t) != 0) { printf("Bad tracker file %s\n", trackpath); return -1; }
     if (!safe_name(t.name)) { printf("Unsafe filename in tracker file\n"); return -1; }
     qsort(t.peers, (size_t)t.n, sizeof(peer_t), cmp_newest_first);
@@ -437,9 +437,9 @@ static int download_file(const char *trackpath)
         printf("File %s download complete but MD5 does NOT match tracker (got %s, want %s)\n",
                t.name, md5, t.md5);
 
-    remove(trackpath);   /* spec: delete cached tracker file once fully downloaded */
+    remove(trackpath);   
 
-    /* We now have the whole file: tell the tracker we are a seed too */
+    /* We now have the whole file and tell the tracker we are a seed too */
     char msg[MAX_LINE], rep[MAX_LINE];
     snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d", t.name, t.size, my_ip, my_port);
     if (tracker_cmd(msg, rep, sizeof rep) == 0) printf("[tracker] %s\n", rep);
@@ -509,7 +509,6 @@ static void cmd_get(const char *arg)
     download_file(path);
 }
 
-/* share filename [description...] : build and send a createtracker message */
 static void cmd_share(char **tok, int n)
 {
     if (n < 2 || !safe_name(tok[1])) { printf("usage: share filename [description]\n"); return; }
