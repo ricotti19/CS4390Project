@@ -20,9 +20,9 @@
 * Final report, documentation polish, and the final demo.
 
 ## 3. Role of each member
-* **Shriya:** Machine A, report first draft, screenshots
+* **Shriya:** Machine A, report first draft, screenshots, fixed bugs in repo / added edge cases
 * **Suha:** Machine B, screenshots
-* **Akshaya:** Refactored comments/report
+* **Akshaya:** Refactored comments/report, fixed bugs in repo / added edge cases
 * **Sanvi, Khadija:** [Pending/To be added]
 
 ## 4. Tools and external resources
