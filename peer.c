@@ -317,6 +317,10 @@ static int parse_track(const char *path, track_t *t)
         peer_t p;
         if (!strncmp(line, "Filename:", 9)) sscanf(line + 9, "%255s", t->name);
         else if (!strncmp(line, "Filesize:", 9)) t->size = atoll(line + 9);
+        //  max 10GB limit
+        if (t->size <= 0 || t->size > 1024LL * 1024 * 1024 * 10) { 
+        return -1;
+        }
         else if (!strncmp(line, "MD5:", 4)) sscanf(line + 4, "%39s", t->md5);
         else if (parse_peer_line(line, p.ip, &p.port, &p.start, &p.end, &p.ts) && t->n < MAX_PEERS)
             t->peers[t->n++] = p;
