@@ -1,8 +1,11 @@
 # recipe file for tool make, which runs long compile commands once written here in makefile and also compares file timestamps
 
 CC      = gcc
+
 CFLAGS  = -Wall -Wextra -O2 -pthread
+
 PEERS   = peer1 peer2 peer3
+
 PEER_BINS = $(addsuffix /peer,$(PEERS))		# build each peer binary as its own target
 
 all: tracker peers
@@ -10,9 +13,11 @@ all: tracker peers
 # tracker server executable: ./tracker
 tracker: tracker.c common.h
 	$(CC) $(CFLAGS) -o tracker tracker.c
+
 peers: $(PEER_BINS)
 
 # one copy of peer.c compiled into each peer folder: peer1/peer peer2/peer peer3/peer
+
 $(PEER_BINS): peer.c common.h
 	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -o $@ peer.c
