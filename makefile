@@ -13,6 +13,6 @@ peers: peer.c common.h
 	@for p in $(PEERS); do mkdir -p $$p; $(CC) $(CFLAGS) -o $$p/peer peer.c || exit 1; done
 
 clean:
-	rm -f tracker $(addsuffix /peer,$(PEERS))
+	rm -f tracker $(PEER_BINS)
 
 .PHONY: all peers clean
