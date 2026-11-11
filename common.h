@@ -1,6 +1,5 @@
 /*
  * common.h - helpers shared by tracker.c and peer.c
- * (socket I/O helpers, line reader, MD5 helper, filename validation)
  */
 #ifndef COMMON_H
 #define COMMON_H
@@ -15,13 +14,18 @@
 #include <sys/socket.h>
 
 #define MAX_LINE   4096
-#define CHUNK_SIZE 1024          /* max data chunk size (project spec) */
+/* max data chunk size */
+#define CHUNK_SIZE 1024        
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
 
-/* Write exactly n bytes to a socket. Returns 0 on success, -1 on error. */
+/* Write exactly n bytes to a socket. 
+
+Returns 0 for success and -1 for error 
+
+*/
 static inline int write_full(int fd, const void *buf, size_t n)
 {
     const char *p = buf;
@@ -37,7 +41,8 @@ static inline int write_full(int fd, const void *buf, size_t n)
     return 0;
 }
 
-/* Read exactly n bytes from a socket. Returns 0 on success, -1 on error/EOF. */
+/* Read exactly n bytes from a socket. 
+Return 0 on success and -1 for error/EOF. */
 static inline int read_full(int fd, void *buf, size_t n)
 {
     char *p = buf;
@@ -54,9 +59,9 @@ static inline int read_full(int fd, void *buf, size_t n)
     return 0;
 }
 
-/* Read one line (without the trailing \r\n). Reads byte-by-byte so that
- * nothing past the newline is consumed (important: binary data may follow).
- * Returns the line length, or -1 on error / EOF before any data. */
+/* Reads one line without the trailing \r\n. 
+ * Reads byte-by-byte so that nothing past the newline is consumed
+ * Returns the line length or -1 for error / EOF before any data. */
 static inline int read_line(int fd, char *buf, size_t max)
 {
     size_t n = 0;
@@ -79,7 +84,7 @@ static inline int read_line(int fd, char *buf, size_t max)
     return (int)n;
 }
 
-/* Turn "<some message>" into "some message" (in place). Brackets optional. */
+/* Turn "<some message>" into "some message"  */
 static inline void strip_brackets(char *s)
 {
     size_t len = strlen(s);
@@ -88,7 +93,8 @@ static inline void strip_brackets(char *s)
     if (s[0] == '<') memmove(s, s + 1, strlen(s));
 }
 
-/* Split a string on whitespace in place. Returns number of tokens. */
+/* Splits a string on whitespace in place. \
+Returns number of tokens. */
 static inline int split_ws(char *s, char **tok, int max)
 {
     int n = 0;
@@ -102,7 +108,8 @@ static inline int split_ws(char *s, char **tok, int max)
     return n;
 }
 
-/* A filename is "safe" if it can't escape the shared directory:
+/* A filename is "safe" if it follows these rules:
+
  * letters, digits, '.', '_', '-' only, not starting with '.'. */
 static inline int safe_name(const char *s)
 {
@@ -132,7 +139,7 @@ static inline int run_md5_cmd(const char *cmd, char *out)
     return ok ? 0 : -1;
 }
 
-/* MD5 of a file as 32 lowercase hex chars (out must hold 33 bytes).
+/* MD5 of a file as 32 lowercase hex chars.
  * Uses the system md5sum tool (Linux) or "md5 -q" (macOS). */
 static inline int md5_file(const char *path, char *out)
 {
@@ -145,7 +152,7 @@ static inline int md5_file(const char *path, char *out)
 }
 
 /* Parse a tracker-file peer line  ip:port:start:end:timestamp
- * Returns 1 if the line is a peer entry, 0 otherwise (header/comment). */
+ * Returns 1 if the line is a peer entry or 0 otherwise */
 static inline int parse_peer_line(const char *line, char *ip, int *port,
                                   long long *s, long long *e, long *ts)
 {
