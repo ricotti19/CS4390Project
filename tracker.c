@@ -289,7 +289,7 @@ static void *worker(void *arg)
         strip_brackets(line);
 
         char *leadingSp = line;
-        while (isspace(unsigned char)*leadingSp)) 
+        while (isspace((unsigned char)*leadingSp)) 
             leadingSp++;
         memmove(line, leadingSp, strlen(leadingSp) + 1);
         
