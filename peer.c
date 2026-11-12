@@ -568,28 +568,54 @@ pthread_mutex_destroy(&d.mu);
                t.name, d.done, d.nsegs, part);
         return -1;
     }
-    if (rename(part, final_path) != 0) { perror("rename"); return -1; }
 
     char md5[40] = "";
-    int md5_ok = (md5_file(final_path, md5) == 0 && strcasecmp(md5, t.md5) == 0);
-    if (md5_ok){
-        printf("File %s download complete, MD5 verified (%s)\n", t.name, md5);
-        remove(trackpath);
-        char msg[MAX_LINE], rep[MAX_LINE];
-        snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d", t.name, t.size, my_ip, my_port);
-        if (tracker_cmd(msg, rep, sizeof rep) == 0) printf("[tracker] %s\n", rep);
-            return 0;
-        }
-    else{
-        printf("File %s download complete but MD5 does NOT match tracker (got %s, want %s)\n",
-        t.name, md5, t.md5);
-        remove(part);
-        remove(final_path);
+
+    if (md5_file(part, md5) != 0) {
+        printf("Cannot compute MD5 for %s; partial file retained\n", part);
         return -1;
     }
 
+    if (strcasecmp(md5, t.md5) != 0) {
+        printf("File %s checksum mismatch "
+            "(got %s, expected %s)\n",
+            t.name, md5, t.md5);
 
-      
+        /*
+        * Without per-chunk hashes, we do not know which chunk is bad.
+        * Discard this attempt but retain the cached tracker.
+        */
+        if (remove(part) != 0)
+            perror("remove corrupt partial file");
+
+        return -1;
+    }
+
+    if (rename(part, final_path) != 0) {
+        perror("rename verified download");
+        return -1;
+    }
+
+    printf("File %s download complete, MD5 verified (%s)\n",
+        t.name, md5);
+
+    if (remove(trackpath) != 0)
+        perror("remove cached tracker");
+
+    char msg[MAX_LINE], rep[MAX_LINE];
+
+    snprintf(msg, sizeof msg,
+            "updatetracker %s 0 %lld %s %d",
+            t.name, t.size, my_ip, my_port);
+
+    if (tracker_cmd(msg, rep, sizeof rep) == 0)
+        printf("[tracker] %s\n", rep);
+    else
+        printf("[tracker] registration failed; "
+            "periodic updater will retry\n");
+
+    return 0;
+        
 
     /* We now have the whole file and tell the tracker we are a seed too */
 
