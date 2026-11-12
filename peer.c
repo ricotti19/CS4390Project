@@ -512,21 +512,56 @@ static int download_file(const char *trackpath)
     printf("Downloading %s (%lld bytes, %lld segments) from %d listed peer(s) using %d threads\n",
            t.name, t.size, d.nsegs, t.n, DL_THREADS);
 
-    pthread_t th[DL_THREADS];
-    wk_t wk[DL_THREADS];
-    int created = 0;
-    for (int i = 0; i < DL_THREADS; i++) {
-        wk[i].d = &d;
-        wk[i].id = i + 1;
-        if (pthread_create(&th[i], NULL, dl_worker, &wk[i]) ==0){
-            created++;
-        }
-        else{
-            d.failed = 1;
+pthread_t th[DL_THREADS];
+wk_t wk[DL_THREADS];
+int started[DL_THREADS] = {0};
+int created = 0;
+
+for (int i = 0; i < DL_THREADS; i++) {
+    wk[i].d = &d;
+    wk[i].id = i + 1;
+
+    int rc = pthread_create(&th[i], NULL, dl_worker, &wk[i]);
+
+    if (rc == 0) {
+        started[i] = 1;
+        created++;
+    } else {
+        fprintf(stderr, "download worker %d: %s\n",
+                i + 1, strerror(rc));
+    }
+}
+
+if (created == 0) {
+    fprintf(stderr, "No download workers could be started\n");
+    d.failed = 1;
+}
+
+for (int i = 0; i < DL_THREADS; i++) {
+    if (started[i]) {
+        int rc = pthread_join(th[i], NULL);
+        if (rc != 0) {
+            fprintf(stderr, "pthread_join: %s\n", strerror(rc));
+            /*
+             * Do not continue and release stack state that a worker
+             * might still be using.
+             */
+            exit(EXIT_FAILURE);
         }
     }
-    for (int i = 0; i < created; i++) pthread_join(th[i], NULL);
-    close(fd);
+}
+
+if (fsync(fd) < 0) {
+    perror("fsync partial download");
+    d.failed = 1;
+}
+
+if (close(fd) < 0) {
+    perror("close partial download");
+    d.failed = 1;
+}
+
+pthread_mutex_destroy(&d.mu);
 
     if (d.failed || d.done != d.nsegs) {
         printf("Download of %s incomplete (%lld/%lld segments). Partial data kept in %s\n",
