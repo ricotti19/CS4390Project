@@ -185,23 +185,46 @@ static void *serve_conn(void *arg)
         strip_brackets(line);
         char *tok[8];
         int n = split_ws(line, tok, 8);
-        long long start = -1, size = -1;
-        int ok = (n == 4 && !strcasecmp(tok[0], "GET") && safe_name(tok[1]));
-        if (ok) { start = atoll(tok[2]); size = atoll(tok[3]); }
-        /* 1024-byte upper limit */
-        if (!ok || size <= 0 || size > CHUNK_SIZE || start < 0) {
-            write_full(c->fd, "<GET invalid>\n", 14);
+        long long start = -1;
+        long long size = -1;
+
+        int ok =
+            n == 4 &&
+            !strcasecmp(tok[0], "GET") &&
+            safe_name(tok[1]);
+
+        if (ok) {
+            ok =
+                parse_decimal(tok[2], LLONG_MAX, &start) == 0 &&
+                parse_decimal(tok[3], CHUNK_SIZE, &size) == 0 &&
+                size > 0;
+        }
+
+        if (!ok) {
+            const char *err = "<GET invalid>\n";
+            if (write_full(c->fd, err, strlen(err)) < 0)
+                break;
             continue;
         }
         char path[600];
         snprintf(path, sizeof path, "%s/%s", shared_dir, tok[1]);
         int ffd = open(path, O_RDONLY);
         struct stat st;
-        if (ffd < 0 || fstat(ffd, &st) < 0 || start + size > st.st_size) {
+
+                if (ffd < 0 ||
+            fstat(ffd, &st) < 0 ||
+            !S_ISREG(st.st_mode) ||
+            start > (long long)st.st_size ||
+            size > (long long)st.st_size - start) {
             if (ffd >= 0) close(ffd);
-            write_full(c->fd, "<GET invalid>\n", 14);
+
+            const char *err = "<GET invalid>\n";
+            if (write_full(c->fd, err, strlen(err)) < 0)
+                break;
+
             continue;
         }
+
         char data[CHUNK_SIZE];
         ssize_t got = pread(ffd, data, (size_t)size, (off_t)start);
         close(ffd);
