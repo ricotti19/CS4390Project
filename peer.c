@@ -716,10 +716,19 @@ static void cmd_share(char **tok, int n)
     struct stat st;
     if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { printf("%s not found in %s\n", tok[1], shared_dir); return; }
     if (md5_file(path, md5) != 0) { printf("Cannot compute MD5\n"); return; }
+
     for (int i = 2; i < n; i++) {
-        strncat(desc, tok[i], sizeof desc - strlen(desc) - 2);
-        if (i < n - 1) strncat(desc, "_", sizeof desc - strlen(desc) - 1);
+        size_t remaining = sizeof desc - strlen(desc) - 1;
+        if (remaining == 0) break;
+        strncat(desc, tok[i], remaining);
+
+        if (i < n - 1) {
+            remaining = sizeof desc - strlen(desc) - 1;
+            if (remaining > 0)
+                strncat(desc, "_", remaining);
+        }
     }
+                    
     if (!desc[0]) snprintf(desc, sizeof desc, "no_description");
 
     char msg[MAX_LINE], rep[MAX_LINE];
