@@ -20,11 +20,13 @@
 * Final report, documentation polish, and the final demo.
 
 ## 3. Role of each member
-* **Shriya:** Machine A, report first draft, screenshots, fixed bugs/added edge cases in code
-* **Suha:** Machine B, screenshots
-* **Akshaya:** Refactored comments/report, fixed bugs/added edge cases in code
-* **Sanvi:** Refactored comments/report, fixed bugs/added edge cases in code
-* **Khadija:** [Pending/To be added]
+
+* **Suha:** - Operated machine B + the screenshot on slide 4
+* **Sanvi:** - Refactored comments/report, fixed bugs/added edge cases in code
+* **Khadija:** - 
+* **Laxmi (Akshaya):** - worked on peer.c code for downloading files, Refactored comments/report, fixed bugs/added edge cases in setup.sh and tracker.c
+* **Shriya:** - Operated machine A, report first draft, rest of the screenshots, fixed bugs/added edge cases in code
+
 
 ## 4. Tools and external resources
 * Written in C with POSIX sockets and pthreads.
