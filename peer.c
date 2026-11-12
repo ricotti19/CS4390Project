@@ -228,7 +228,8 @@ static void *serve_conn(void *arg)
         char data[CHUNK_SIZE];
         ssize_t got = pread(ffd, data, (size_t)size, (off_t)start);
         close(ffd);
-        if (got != size) { write_full(c->fd, "<GET invalid>\n", 14); continue; }
+        if (got != size) { write_full(c->fd, "<GET invalid>\n",
+           strlen("<GET invalid>\n")); continue; }
 
         char out[CHUNK_SIZE + 64];
         int hl = snprintf(out, 64, "<GET ok %lld>\n", size);
