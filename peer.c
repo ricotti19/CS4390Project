@@ -454,12 +454,18 @@ static int download_file(const char *trackpath)
 
     pthread_t th[DL_THREADS];
     wk_t wk[DL_THREADS];
+    int created = 0;
     for (int i = 0; i < DL_THREADS; i++) {
         wk[i].d = &d;
         wk[i].id = i + 1;
-        pthread_create(&th[i], NULL, dl_worker, &wk[i]);
+        if (pthread_create(&th[i], NULL, dl_worker, &wk[i]) ==0){
+            created++;
+        }
+        else{
+            d.failed = 1;
+        }
     }
-    for (int i = 0; i < DL_THREADS; i++) pthread_join(th[i], NULL);
+    for (int i = 0; i < created; i++) pthread_join(th[i], NULL);
     close(fd);
 
     if (d.failed || d.done != d.nsegs) {
