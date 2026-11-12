@@ -74,6 +74,28 @@ static int all_digits(const char *s)
 
 /* ---------- createtracker ---------- */
 
+/*
+ * handle_createtracker - register a NEW file with the tracker.
+ *
+ * Request : <createtracker filename filesize description md5 ip port>
+ * Replies : <createtracker succ>  tracker file created
+ *           <createtracker fail>  malformed/invalid input or I/O error
+ *           <createtracker ferr>  a tracker file for this name already exists
+ *
+ * A peer calls this when it wants to start sharing a file nobody has shared
+ * before. The tracker creates "<shared_dir>/<filename>.track" containing the
+ * file's metadata and lists the creating peer as the first seeder (it owns
+ * the whole file, bytes 0..filesize).
+ *
+ * args   : everything after the command word (modified in place by split_ws)
+ * client : the connecting client's IP, used only for log messages
+ *
+ * Parsing note: the description may contain spaces, so we can't count tokens
+ * from the left. Instead filename and size are tokens 0 and 1, while md5, ip
+ * and port are the LAST THREE tokens; whatever lies between is the description.
+ */
+
+
 static void handle_createtracker(int fd, char *args, const char *client)
 {
     char *tok[64];
@@ -125,6 +147,34 @@ static void handle_createtracker(int fd, char *args, const char *client)
 }
 
 /* ---------- updatetracker ---------- */
+
+/*
+ * update_track - rewrite a tracker file, adding/refreshing one peer and
+ *                purging peers that have gone silent.
+ *
+ * path     : the .track file to modify
+ * ip, port : the peer being added/refreshed
+ * s, e     : the byte range [s, e] that peer now holds
+ *
+ * Caller MUST already hold file_lock.
+ *
+ * Safe-write technique: copy the file line by line into "<path>.tmp" with the
+ * changes applied, then rename() the temp file over the original. rename() is
+ * atomic, so readers never see a half-written tracker file, and if anything
+ * fails the original is left untouched.
+ *
+ * Per line of the original file:
+ *   - not a peer line (header / comment)  -> copied unchanged
+ *   - same ip:port as the updating peer   -> replaced by the new range + a
+ *                                            fresh timestamp (extra duplicate
+ *                                            lines for the same peer are dropped)
+ *   - another peer older than PEER_TIMEOUT-> dropped (considered dead)
+ *   - any other peer                      -> copied unchanged
+ * If the peer wasn't present, a new line is appended at the end.
+ *
+ * Returns 0 on success, nonzero on any I/O error.
+ */
+
 
 /* Add/refresh peer ip:port in tracker file and drop dead peers. */
 static int update_track(const char *path, const char *ip, int port,
@@ -204,6 +254,26 @@ static void handle_updatetracker(int fd, char *args, const char *client)
 
 /* ---------- LIST ---------- */
 
+/*
+ * handle_list - tell a client which files are available.
+ *
+ * Request : <REQ LIST>
+ * Reply   : <REP LIST n>
+ *           <1 name size md5>
+ *           <2 name size md5>
+ *           ...
+ *           <REP LIST END>
+ *
+ * Scans the shared directory for every "*.track" file, reads the Filename,
+ * Filesize and MD5 header lines from each, and sends a numbered summary so the
+ * client can choose which file to GET. The count (n) must be sent BEFORE the
+ * entries but is only known AFTER scanning, so the entries are first built in
+ * a dynamically growing in-memory buffer (open_memstream) and sent at the end.
+ *
+ * client : the connecting client's IP, used only for the log message
+ */
+
+
 static void handle_list(int fd, const char *client)
 {
     char *body = NULL;
@@ -244,6 +314,26 @@ static void handle_list(int fd, const char *client)
 }
 
 /* ---------- GET ---------- */
+
+/*
+ * handle_get - send a client the contents of one tracker file.
+ *
+ * Request : <GET filename.track>
+ * Reply   : <REP GET BEGIN>
+ *           ...raw contents of the .track file...
+ *           <REP GET END md5>        (md5 of the .track file itself)
+ *       or  <GET ferr>               (bad name, or file missing/unreadable)
+ *
+ * This is how a peer discovers WHO to download from: the .track file holds the
+ * file's metadata plus the current peer list. The MD5 sent at the end lets the
+ * client verify the tracker file arrived intact. (Note this is the md5 of the
+ * .track file, not the md5 of the shared file stored inside it.)
+ *
+ * name   : requested tracker filename; must be safe (no path tricks) and end
+ *          in ".track"
+ * client : the connecting client's IP, used only for log messages
+ */
+
 
 static void handle_get(int fd, const char *name, const char *client)
 {
