@@ -160,4 +160,30 @@ static inline int parse_peer_line(const char *line, char *ip, int *port,
     return sscanf(line, "%63[^:]:%d:%lld:%lld:%ld", ip, port, s, e, ts) == 5;
 }
 
+/* Parse a nonnegative decimal integer with an explicit upper bound. */
+static inline int parse_decimal(const char *s,
+                                long long limit,
+                                long long *out)
+{
+    if (!s || !*s || limit < 0)
+        return -1;
+
+    for (const unsigned char *p = (const unsigned char *)s;
+         *p; p++) {
+        if (*p < '0' || *p > '9')
+            return -1;
+    }
+
+    errno = 0;
+    char *end;
+    long long value = strtoll(s, &end, 10);
+
+    if (errno == ERANGE || *end != '\0' ||
+        value < 0 || value > limit)
+        return -1;
+
+    *out = value;
+    return 0;
+}
+
 #endif /* COMMON_H */
