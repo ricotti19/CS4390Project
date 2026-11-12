@@ -309,25 +309,85 @@ static int parse_track(const char *path, track_t *t)
 {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
+
     memset(t, 0, sizeof *t);
     t->size = -1;
+
     char line[MAX_LINE];
+    int bad = 0;
+
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = '\0';
-        if (line[0] == '#' || line[0] == '\0') continue;  
-        peer_t p;
-        if (!strncmp(line, "Filename:", 9)) sscanf(line + 9, "%255s", t->name);
-        else if (!strncmp(line, "Filesize:", 9)) t->size = atoll(line + 9);
-        //  max 10GB limit
-        if (t->size <= 0 || t->size > 1024LL * 1024 * 1024 * 10) { 
-        return -1;
+
+        char *s = line;
+        while (isspace((unsigned char)*s)) s++;
+
+        if (*s == '#' || *s == '\0')
+            continue;
+
+        if (!strncmp(s, "Filename:", 9)) {
+            if (sscanf(s + 9, "%255s", t->name) != 1)
+                bad = 1;
+        } else if (!strncmp(s, "Filesize:", 9)) {
+            char *v = s + 9;
+            char *end;
+
+            while (isspace((unsigned char)*v)) v++;
+
+            errno = 0;
+            long long size = strtoll(v, &end, 10);
+
+            if (end == v || errno == ERANGE) {
+                bad = 1;
+            } else {
+                while (isspace((unsigned char)*end)) end++;
+                if (*end != '\0')
+                    bad = 1;
+                else
+                    t->size = size;
+            }
+        } else if (!strncmp(s, "MD5:", 4)) {
+            if (sscanf(s + 4, "%39s", t->md5) != 1)
+                bad = 1;
+        } else {
+            peer_t p;
+            struct in_addr addr;
+
+            if (parse_peer_line(s, p.ip, &p.port,
+                                &p.start, &p.end, &p.ts)) {
+                if (inet_pton(AF_INET, p.ip, &addr) != 1 ||
+                    p.port < 1 || p.port > 65535 ||
+                    p.start < 0 || p.end < p.start ||
+                    p.ts < 0) {
+                    bad = 1;
+                } else if (t->n < MAX_PEERS) {
+                    t->peers[t->n++] = p;
+                }
+            }
         }
-        else if (!strncmp(line, "MD5:", 4)) sscanf(line + 4, "%39s", t->md5);
-        else if (parse_peer_line(line, p.ip, &p.port, &p.start, &p.end, &p.ts) && t->n < MAX_PEERS)
-            t->peers[t->n++] = p;
     }
-    fclose(f);
-    return (t->name[0] && t->size >= 0) ? 0 : -1;
+
+    if (ferror(f)) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+
+    if (!safe_name(t->name) ||
+        t->size <= 0 ||
+        t->size > 10LL * 1024 * 1024 * 1024 ||
+        strlen(t->md5) != 32) {
+        bad = 1;
+    }
+
+    for (size_t i = 0; i < strlen(t->md5); i++) {
+        if (!isxdigit((unsigned char)t->md5[i]))
+            bad = 1;
+    }
+
+    for (int i = 0; i < t->n; i++) {
+        if (t->peers[i].end > t->size)
+            bad = 1;
+    }
+
+    return bad ? -1 : 0;
 }
 
 static int cmp_newest_first(const void *a, const void *b)
