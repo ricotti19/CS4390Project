@@ -185,27 +185,51 @@ static void *serve_conn(void *arg)
         strip_brackets(line);
         char *tok[8];
         int n = split_ws(line, tok, 8);
-        long long start = -1, size = -1;
-        int ok = (n == 4 && !strcasecmp(tok[0], "GET") && safe_name(tok[1]));
-        if (ok) { start = atoll(tok[2]); size = atoll(tok[3]); }
-        /* 1024-byte upper limit */
-        if (!ok || size <= 0 || size > CHUNK_SIZE || start < 0) {
-            write_full(c->fd, "<GET invalid>\n", 14);
+        long long start = -1;
+        long long size = -1;
+
+        int ok =
+            n == 4 &&
+            !strcasecmp(tok[0], "GET") &&
+            safe_name(tok[1]);
+
+        if (ok) {
+            ok =
+                parse_decimal(tok[2], LLONG_MAX, &start) == 0 &&
+                parse_decimal(tok[3], CHUNK_SIZE, &size) == 0 &&
+                size > 0;
+        }
+
+        if (!ok) {
+            const char *err = "<GET invalid>\n";
+            if (write_full(c->fd, err, strlen(err)) < 0)
+                break;
             continue;
         }
         char path[600];
         snprintf(path, sizeof path, "%s/%s", shared_dir, tok[1]);
         int ffd = open(path, O_RDONLY);
         struct stat st;
-        if (ffd < 0 || fstat(ffd, &st) < 0 || start + size > st.st_size) {
+
+                if (ffd < 0 ||
+            fstat(ffd, &st) < 0 ||
+            !S_ISREG(st.st_mode) ||
+            start > (long long)st.st_size ||
+            size > (long long)st.st_size - start) {
             if (ffd >= 0) close(ffd);
-            write_full(c->fd, "<GET invalid>\n", 14);
+
+            const char *err = "<GET invalid>\n";
+            if (write_full(c->fd, err, strlen(err)) < 0)
+                break;
+
             continue;
         }
+
         char data[CHUNK_SIZE];
         ssize_t got = pread(ffd, data, (size_t)size, (off_t)start);
         close(ffd);
-        if (got != size) { write_full(c->fd, "<GET invalid>\n", 14); continue; }
+        if (got != size) { write_full(c->fd, "<GET invalid>\n",
+           strlen("<GET invalid>\n")); continue; }
 
         char out[CHUNK_SIZE + 64];
         int hl = snprintf(out, 64, "<GET ok %lld>\n", size);
@@ -309,25 +333,85 @@ static int parse_track(const char *path, track_t *t)
 {
     FILE *f = fopen(path, "r");
     if (!f) return -1;
+
     memset(t, 0, sizeof *t);
     t->size = -1;
+
     char line[MAX_LINE];
+    int bad = 0;
+
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = '\0';
-        if (line[0] == '#' || line[0] == '\0') continue;  
-        peer_t p;
-        if (!strncmp(line, "Filename:", 9)) sscanf(line + 9, "%255s", t->name);
-        else if (!strncmp(line, "Filesize:", 9)) t->size = atoll(line + 9);
-        //  max 10GB limit
-        if (t->size <= 0 || t->size > 1024LL * 1024 * 1024 * 10) { 
-        return -1;
+
+        char *s = line;
+        while (isspace((unsigned char)*s)) s++;
+
+        if (*s == '#' || *s == '\0')
+            continue;
+
+        if (!strncmp(s, "Filename:", 9)) {
+            if (sscanf(s + 9, "%255s", t->name) != 1)
+                bad = 1;
+        } else if (!strncmp(s, "Filesize:", 9)) {
+            char *v = s + 9;
+            char *end;
+
+            while (isspace((unsigned char)*v)) v++;
+
+            errno = 0;
+            long long size = strtoll(v, &end, 10);
+
+            if (end == v || errno == ERANGE) {
+                bad = 1;
+            } else {
+                while (isspace((unsigned char)*end)) end++;
+                if (*end != '\0')
+                    bad = 1;
+                else
+                    t->size = size;
+            }
+        } else if (!strncmp(s, "MD5:", 4)) {
+            if (sscanf(s + 4, "%39s", t->md5) != 1)
+                bad = 1;
+        } else {
+            peer_t p;
+            struct in_addr addr;
+
+            if (parse_peer_line(s, p.ip, &p.port,
+                                &p.start, &p.end, &p.ts)) {
+                if (inet_pton(AF_INET, p.ip, &addr) != 1 ||
+                    p.port < 1 || p.port > 65535 ||
+                    p.start < 0 || p.end < p.start ||
+                    p.ts < 0) {
+                    bad = 1;
+                } else if (t->n < MAX_PEERS) {
+                    t->peers[t->n++] = p;
+                }
+            }
         }
-        else if (!strncmp(line, "MD5:", 4)) sscanf(line + 4, "%39s", t->md5);
-        else if (parse_peer_line(line, p.ip, &p.port, &p.start, &p.end, &p.ts) && t->n < MAX_PEERS)
-            t->peers[t->n++] = p;
     }
-    fclose(f);
-    return (t->name[0] && t->size >= 0) ? 0 : -1;
+
+    if (ferror(f)) bad = 1;
+    if (fclose(f) != 0) bad = 1;
+
+    if (!safe_name(t->name) ||
+        t->size <= 0 ||
+        t->size > 10LL * 1024 * 1024 * 1024 ||
+        strlen(t->md5) != 32) {
+        bad = 1;
+    }
+
+    for (size_t i = 0; i < strlen(t->md5); i++) {
+        if (!isxdigit((unsigned char)t->md5[i]))
+            bad = 1;
+    }
+
+    for (int i = 0; i < t->n; i++) {
+        if (t->peers[i].end > t->size)
+            bad = 1;
+    }
+
+    return bad ? -1 : 0;
 }
 
 static int cmp_newest_first(const void *a, const void *b)
@@ -452,49 +536,110 @@ static int download_file(const char *trackpath)
     printf("Downloading %s (%lld bytes, %lld segments) from %d listed peer(s) using %d threads\n",
            t.name, t.size, d.nsegs, t.n, DL_THREADS);
 
-    pthread_t th[DL_THREADS];
-    wk_t wk[DL_THREADS];
-    int created = 0;
-    for (int i = 0; i < DL_THREADS; i++) {
-        wk[i].d = &d;
-        wk[i].id = i + 1;
-        if (pthread_create(&th[i], NULL, dl_worker, &wk[i]) ==0){
-            created++;
-        }
-        else{
-            d.failed = 1;
+pthread_t th[DL_THREADS];
+wk_t wk[DL_THREADS];
+int started[DL_THREADS] = {0};
+int created = 0;
+
+for (int i = 0; i < DL_THREADS; i++) {
+    wk[i].d = &d;
+    wk[i].id = i + 1;
+
+    int rc = pthread_create(&th[i], NULL, dl_worker, &wk[i]);
+
+    if (rc == 0) {
+        started[i] = 1;
+        created++;
+    } else {
+        fprintf(stderr, "download worker %d: %s\n",
+                i + 1, strerror(rc));
+    }
+}
+
+if (created == 0) {
+    fprintf(stderr, "No download workers could be started\n");
+    d.failed = 1;
+}
+
+for (int i = 0; i < DL_THREADS; i++) {
+    if (started[i]) {
+        int rc = pthread_join(th[i], NULL);
+        if (rc != 0) {
+            fprintf(stderr, "pthread_join: %s\n", strerror(rc));
+            /*
+             * Do not continue and release stack state that a worker
+             * might still be using.
+             */
+            exit(EXIT_FAILURE);
         }
     }
-    for (int i = 0; i < created; i++) pthread_join(th[i], NULL);
-    close(fd);
+}
+
+if (fsync(fd) < 0) {
+    perror("fsync partial download");
+    d.failed = 1;
+}
+
+if (close(fd) < 0) {
+    perror("close partial download");
+    d.failed = 1;
+}
+
+pthread_mutex_destroy(&d.mu);
 
     if (d.failed || d.done != d.nsegs) {
         printf("Download of %s incomplete (%lld/%lld segments). Partial data kept in %s\n",
                t.name, d.done, d.nsegs, part);
         return -1;
     }
-    if (rename(part, final_path) != 0) { perror("rename"); return -1; }
 
     char md5[40] = "";
-    int md5_ok = (md5_file(final_path, md5) == 0 && strcasecmp(md5, t.md5) == 0);
-    if (md5_ok){
-        printf("File %s download complete, MD5 verified (%s)\n", t.name, md5);
-        remove(trackpath);
-        char msg[MAX_LINE], rep[MAX_LINE];
-        snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d", t.name, t.size, my_ip, my_port);
-        if (tracker_cmd(msg, rep, sizeof rep) == 0) printf("[tracker] %s\n", rep);
-            return 0;
-        }
-    else{
-        printf("File %s download complete but MD5 does NOT match tracker (got %s, want %s)\n",
-        t.name, md5, t.md5);
-        remove(part);
-        remove(final_path);
+
+    if (md5_file(part, md5) != 0) {
+        printf("Cannot compute MD5 for %s; partial file retained\n", part);
         return -1;
     }
 
+    if (strcasecmp(md5, t.md5) != 0) {
+        printf("File %s checksum mismatch "
+            "(got %s, expected %s)\n",
+            t.name, md5, t.md5);
 
-      
+        /*
+        * Without per-chunk hashes, we do not know which chunk is bad.
+        * Discard this attempt but retain the cached tracker.
+        */
+        if (remove(part) != 0)
+            perror("remove corrupt partial file");
+
+        return -1;
+    }
+
+    if (rename(part, final_path) != 0) {
+        perror("rename verified download");
+        return -1;
+    }
+
+    printf("File %s download complete, MD5 verified (%s)\n",
+        t.name, md5);
+
+    if (remove(trackpath) != 0)
+        perror("remove cached tracker");
+
+    char msg[MAX_LINE], rep[MAX_LINE];
+
+    snprintf(msg, sizeof msg,
+            "updatetracker %s 0 %lld %s %d",
+            t.name, t.size, my_ip, my_port);
+
+    if (tracker_cmd(msg, rep, sizeof rep) == 0)
+        printf("[tracker] %s\n", rep);
+    else
+        printf("[tracker] registration failed; "
+            "periodic updater will retry\n");
+
+    return 0;
+        
 
     /* We now have the whole file and tell the tracker we are a seed too */
 

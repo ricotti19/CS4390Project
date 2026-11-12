@@ -23,7 +23,8 @@
 * **Shriya:** Machine A, report first draft, screenshots, fixed bugs/added edge cases in code
 * **Suha:** Machine B, screenshots
 * **Akshaya:** Refactored comments/report, fixed bugs/added edge cases in code
-* **Sanvi, Khadija:** [Pending/To be added]
+* **Sanvi:** Refactored comments/report, fixed bugs/added edge cases in code
+* **Khadija:** [Pending/To be added]
 
 ## 4. Tools and external resources
 * Written in C with POSIX sockets and pthreads.
