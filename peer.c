@@ -60,6 +60,29 @@ static int read_cfg(const char *path, char lines[][256], int max)
     fclose(f);
     return n;
 }
+static void resume_incomplete_downloads(void)
+{
+    DIR *d = opendir(shared_dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        size_t l = strlen(de->d_name);
+        // Look for files ending in .part
+        if (l > 5 && !strcmp(de->d_name + l - 5, ".part")) {
+            char name[256];
+            snprintf(name, sizeof name, "%.*s", (int)(l - 5), de->d_name);
+            char cache_track[600];
+            snprintf(cache_track, sizeof cache_track, "%s/%s.track", CACHE_DIR, name);
+            
+            // If the cached track file exists, resume downloading
+            if (access(cache_track, F_OK) == 0) {
+                printf("[startup] Found incomplete download: %s. Resuming...\n", name);
+                download_file(cache_track);
+            }
+        }
+    }
+    closedir(d);
+}
 
 static int load_configs(void)
 {
@@ -307,13 +330,59 @@ static void send_updates(void)
     }
     closedir(d);
 }
+static void refresh_incomplete_trackers(void)
+{
+    DIR *d = opendir(shared_dir);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(de = readdir(d)) != NULL)) {
+#if 0
+    }
+#endif
+    }
+    
+    rewinddir(d);
+    while ((de = readdir(d)) != NULL) {
+        size_t l = strlen(de->d_name);
+        // Look for incomplete files ending in .part
+        if (l > 5 && !strcmp(de->d_name + l - 5, ".part")) {
+            char name[256];
+            snprintf(name, sizeof name, "%.*s", (int)(l - 5), de->d_name);
+            char track_name[300];
+            snprintf(track_name, sizeof track_name, "%s.track", name);
 
+            // Rerequest tracker file from tracker server
+            char msg[400];
+            snprintf(msg, sizeof msg, "GET %s", track_name);
+            int fd = tracker_open(msg);
+            if (fd < 0) continue;
+
+            char line[MAX_LINE];
+            if (read_line(fd, line, sizeof line) >= 0 && strcmp(line, "<REP GET BEGIN>") == 0) {
+                char cache_path[600];
+                snprintf(cache_path, sizeof cache_path, "%s/%s", CACHE_DIR, track_name);
+                FILE *f = fopen(cache_path, "w");
+                if (f) {
+                    while (read_line(fd, line, sizeof line) >= 0) {
+                        if (!strncmp(line, "<REP GET END", 12)) break;
+                        fprintf(f, "%s\n", line);
+                    }
+                    fclose(f);
+                    printf("[refresher] Re-requested updated tracker file for incomplete download: %s\n", track_name);
+                }
+            }
+            close(fd);
+        }
+    }
+    closedir(d);
+}
 static void *updater_thread(void *arg)
 {
     (void)arg;
     for (;;) {
         sleep((unsigned)update_interval);
         send_updates();
+        refresh_incomplete_trackers();
     }
     return NULL;
 }
@@ -524,8 +593,11 @@ static int download_file(const char *trackpath)
 
     int fd = open(part, O_RDWR | O_CREAT, 0644);
     if (fd < 0) { perror("open"); return -1; }
-    if (ftruncate(fd, (off_t)t.size) < 0) { perror("ftruncate"); close(fd); return -1; }
-
+    struct stat st;
+    if (fstat(fd, &st) < 0) { perror("fstat"); close(fd); return -1; }
+    if (st.st_size != t.size) {
+        if (ftruncate(fd, (off_t)t.size) < 0) { perror("ftruncate"); close(fd); return -1; }
+    }
     dl_t d;
     memset(&d, 0, sizeof d);
     d.t = &t;
@@ -533,36 +605,48 @@ static int download_file(const char *trackpath)
     d.nsegs = (t.size + CHUNK_SIZE - 1) / CHUNK_SIZE;
     pthread_mutex_init(&d.mu, NULL);
 
-    printf("Downloading %s (%lld bytes, %lld segments) from %d listed peer(s) using %d threads\n",
-           t.name, t.size, d.nsegs, t.n, DL_THREADS);
+    long long already_done = 0;
+    char check_buf[CHUNK_SIZE];
+    // check all of the existing segments to only download missing bytes
+    for(long long s = 0; s<d.nsegs; s++){
+        long long off = s*CHUNK_SIZE;
+        int len;
+        if (t.size - off < CHUNK_SIZE){
+            len = (int)(t.size - off);
+        }
+        else{
+            len = CHUNK_SIZE;
+        }
+        ssize_t r = pread(fd, check_buf, (size_t)len, (off_t)off);
+        int populated = (r == len);
+        if (populated){
+            for(int k =0; k <len; k++){
+                if (check_buf[k] !=0){
+                    already_done++;
+                    break;
+                }
+            }
+        }
+    }
+    d.done = already_done;
+    printf("Resuming/Downloading %s (%lld bytes, %lld segments, %lld already present)\n",
+           t.name, t.size, d.nsegs, d.done);
 
 pthread_t th[DL_THREADS];
 wk_t wk[DL_THREADS];
-int started[DL_THREADS] = {0};
 int created = 0;
 
 for (int i = 0; i < DL_THREADS; i++) {
     wk[i].d = &d;
     wk[i].id = i + 1;
-
-    int rc = pthread_create(&th[i], NULL, dl_worker, &wk[i]);
-
-    if (rc == 0) {
-        started[i] = 1;
-        created++;
+    if (pthread_create(&th[i], NULL, dl_worker, &wk[i]) == 0) {
+            created++;
     } else {
-        fprintf(stderr, "download worker %d: %s\n",
-                i + 1, strerror(rc));
+            d.failed = 1;
     }
 }
 
-if (created == 0) {
-    fprintf(stderr, "No download workers could be started\n");
-    d.failed = 1;
-}
-
-for (int i = 0; i < DL_THREADS; i++) {
-    if (started[i]) {
+for (int i = 0; i < created; i++) {
         int rc = pthread_join(th[i], NULL);
         if (rc != 0) {
             fprintf(stderr, "pthread_join: %s\n", strerror(rc));
@@ -573,7 +657,6 @@ for (int i = 0; i < DL_THREADS; i++) {
             exit(EXIT_FAILURE);
         }
     }
-}
 
 if (fsync(fd) < 0) {
     perror("fsync partial download");
@@ -762,7 +845,7 @@ int main(void)
     mkdir(shared_dir, 0755);
     mkdir(CACHE_DIR, 0755);
     detect_my_ip();
-
+    resume_incomplete_downloads();
     pthread_t ts, tu;
     pthread_create(&ts, NULL, server_thread, NULL);
     pthread_create(&tu, NULL, updater_thread, NULL);
@@ -786,7 +869,7 @@ int main(void)
         char *tok[64];
         int n = split_ws(copy, tok, 64);
         if (n == 0) continue;
-
+        
         if (!strcasecmp(tok[0], "quit") || !strcasecmp(tok[0], "exit")) break;
         else if (!strcasecmp(tok[0], "help")) help();
         else if (!strcasecmp(line, "REQ LIST") || !strcasecmp(line, "list")) cmd_list();
