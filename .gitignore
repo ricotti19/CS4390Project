@@ -6,4 +6,5 @@ torrents/
 peer*/shared/
 peer*/cache/
 peer*/*.cfg
+peer*/peer
 sconfig
