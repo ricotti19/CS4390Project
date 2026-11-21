@@ -1,34 +1,53 @@
-#!/bin/bash
-# setup.sh [TRACKER_IP]
-# Creates the config files, shared folders and test files.
-#   Same machine test : ./setup.sh               (tracker IP = 127.0.0.1)
-#   Two-machine demo  : ./setup.sh 192.168.1.20  (IP of the machine running ./tracker)
-# Run it on BOTH machines with the same tracker IP.
-if [ -z "$1" ]; then
-    echo "Error: Tracker IP not provided!"
-    echo "Usage for single machine : ./setup.sh 127.0.0.1"
-    echo "Usage for two-machine    : ./setup.sh <TRACKER_IP>"
-    exit 1
-fi 
+#!/usr/bin/env bash
+set -euo pipefail
+#turns on three strict safety modes in Bash
+#      a.      -e (errexit) — Exit immediately on command failure
+#.     b.      -u (nounset) — Treat unset variables as an error
+#.     c.      -o pipefail — Return the exit status of ANY command in the pipeline that failed rather than just the last 
 
-TRACKER_IP=$1
+
+# setup.sh <TRACKER_IP>
+# Creates the config files, shared folders and test files.
+#   Same machine test : ./setup.sh 127.0.0.1 (tracker IP)
+#   Two-machine demo  : ./setup.sh 192.168.1.20  (IP of the machine running ./tracker)
+# One'd run it on both machines with the same tracker IP
+
+if [[ -z "${1:-}" ]]; then
+    echo "Error: Tracker IP not provided!" >&2
+    echo "Usage (single machine) : $0 127.0.0.1" >&2
+    echo "Usage (two machines)   : $0 <TRACKER_IP>" >&2
+    exit 1
+fi
+
+TRACKER_IP="$1"
 TRACKER_PORT=3490
 
-# tracker config: line1 = port, line2 = shared dir for .track files
+# Basic IPv4 format validation (prevents typos like 192.168.1)
+if [[ ! "$TRACKER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: '$TRACKER_IP' does not look like a valid IPv4 address." >&2
+    exit 1
+fi
+
+# Tracker config: line1 = port, line2 = shared dir for .track files
 printf "%s\ntorrents\n" "$TRACKER_PORT" > sconfig
 mkdir -p torrents
 
-i=1
-for p in peer1 peer2 peer3; do
+# Generate peer directories and config files
+for i in $(seq 1 13); do
+    p=peer$i
     mkdir -p $p/shared $p/cache
-    # tracker port, tracker IP, updatetracker interval in seconds (900 = 15 min default)
     printf "%s\n%s\n900\n" "$TRACKER_PORT" "$TRACKER_IP" > $p/clientThreadConfig.cfg
-    # this peer's listening port, shared folder
     printf "%s\nshared\n" "$((4000 + i))" > $p/serverThreadConfig.cfg
-    i=$((i + 1))
 done
 
-# test files that peer1 will seed
-[ -f peer1/shared/hello.txt ] || { for n in $(seq 1 200); do echo "line $n: hello from peer1, P2P midterm test file"; done > peer1/shared/hello.txt; }
-[ -f peer1/shared/data.bin ]  || head -c 1048576 /dev/urandom > peer1/shared/data.bin
-echo "Setup done. Tracker IP = $TRACKER_IP, port = $TRACKER_PORT"
+
+# Generate test files for peer1 if they don't already exist
+if [[ ! -f peer1/shared/hello.txt ]]; then
+    printf "line %d: hello from peer1, P2P final test file\n" {1..200} > peer1/shared/hello.txt
+fi
+
+if [[ ! -f peer1/shared/data.bin ]]; then
+    head -c 1048576 /dev/urandom > peer1/shared/data.bin
+fi
+
+echo "Setup done for 13 peers. Tracker = $TRACKER_IP:$TRACKER_PORT"
