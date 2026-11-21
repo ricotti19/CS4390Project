@@ -60,6 +60,7 @@ static int read_cfg(const char *path, char lines[][256], int max)
     fclose(f);
     return n;
 }
+static int download_file(const char *trackpath);
 static void resume_incomplete_downloads(void)
 {
     DIR *d = opendir(shared_dir);
