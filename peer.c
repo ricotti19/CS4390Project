@@ -335,13 +335,6 @@ static void refresh_incomplete_trackers(void)
     DIR *d = opendir(shared_dir);
     if (!d) return;
     struct dirent *de;
-    while ((de = readdir(de = readdir(d)) != NULL)) {
-#if 0
-    }
-#endif
-    }
-    
-    rewinddir(d);
     while ((de = readdir(d)) != NULL) {
         size_t l = strlen(de->d_name);
         // Look for incomplete files ending in .part
