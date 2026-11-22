@@ -1,5 +1,4 @@
-# CS 4390 P2P File Sharing – Midterm
-
+# CS 4390 P2P File Sharing Project
 Files: `tracker.c` (tracker server), `peer.c` (peer), `common.h` (shared helpers), `makefile`, `setup.sh`.
 Only external dependency: the system `md5sum` tool (`md5 -q` on macOS). Needs gcc + pthreads (Linux).
 
@@ -40,3 +39,46 @@ Make sure Machine A's firewall allows ports 3490 (tracker) and 4001 (peer1), and
 * Peer-to-peer chunk protocol (spec leaves it open): `<GET name start size>` -> `<GET ok N>` + N bytes, or `<GET invalid>` if size > 1024.
 * Downloader: segments claimed sequentially, peer with newest timestamp chosen, stale/dead peers skipped.
 * Incomplete downloads are kept as `shared/<file>.part`. (Resume-on-restart is still TODO.)
+
+## Project Architecture and Code Design
+
+### Tracker Server (`tracker.c`)
+The tracker is responsible for maintaining information about files available in the peer-to-peer network. It handles incoming TCP connections using separate threads, processes file registration and update requests, and provides information about available files and peers.
+
+### Peer Application (`peer.c`)
+Each peer acts as both a client and a server. As a client, it contacts the tracker, requests file information, and downloads file segments from other peers. As a server, it responds to requests from other peers by providing available file data.
+
+### File Download Process
+The downloader retrieves file information from the tracker and downloads the file using multiple threads. Files are transferred in chunks of up to 1024 bytes. The current design uses peer timestamps to help select download sources.
+
+### Configuration
+The system uses configuration files for network settings, including tracker addresses, listening ports, shared directories, and update intervals. This allows the application to be configured for different machines without changing its source code.
+
+## Large File Download Testing
+
+### Objective
+Test the peer-to-peer file-sharing system using a large file that requires at least 80 seconds (1 minute and 20 seconds) to download.
+
+### Test Procedure
+1. Generate a large binary test file.
+2. Start the tracker server.
+3. Start the source peer and register the test file.
+4. Start another peer to download the file.
+5. Measure the total download duration.
+6. Verify that the downloaded file matches the original file.
+7. Record the file size, number of peers, download time, and test results.
+
+### Test Results
+- Test file: To be determined
+- File size: To be determined
+- Number of peers: To be determined
+- Download duration: Not yet measured
+- File integrity: Not yet verified
+- Test status: Pending
+
+## References
+- Linux Manual Pages: https://man7.org/linux/man-pages/
+- GNU GCC Documentation: https://gcc.gnu.org/onlinedocs/
+- POSIX Threads Documentation: https://man7.org/linux/man-pages/man7/pthreads.7.html
+
+These are reference resources for the project documentation. The team should confirm which resources were actually consulted before submitting the final report. 
