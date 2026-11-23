@@ -69,12 +69,17 @@ Test the peer-to-peer file-sharing system using a large file that requires at le
 7. Record the file size, number of peers, download time, and test results.
 
 ### Test Results
-- Test file: To be determined
-- File size: To be determined
-- Number of peers: To be determined
-- Download duration: Not yet measured
-- File integrity: Not yet verified
-- Test status: Pending
+- Test file: `large_test_1500.bin`
+- File size: 1,610,612,736 bytes (1.5 GiB)
+- Number of peers: 2 (Peer 1 and Peer 2)
+- Test environment: Ubuntu WSL2, localhost (127.0.0.1)
+- Download threads: 3
+- Download progress: 100%
+- Observed test interval: 136 seconds (2 minutes 16 seconds)
+- Timing method: Manual timestamps, including terminal switching overhead
+- File integrity: MD5 verified successfully
+- Tracker updates: Successful
+- Test status: File transfer successful; exact download duration not independently verified
 
 ## References
 - Linux Manual Pages: https://man7.org/linux/man-pages/
