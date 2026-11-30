@@ -54,19 +54,56 @@ The downloader retrieves file information from the tracker and downloads the fil
 ### Configuration
 The system uses configuration files for network settings, including tracker addresses, listening ports, shared directories, and update intervals. This allows the application to be configured for different machines without changing its source code.
 
+
 ## Large File Download Testing
 
 ### Objective
+
 Test the peer-to-peer file-sharing system using a large file that requires at least 80 seconds (1 minute and 20 seconds) to download.
 
+### Test File Generation
+
+The original test file was generated using the following command from the project root:
+
+```bash
+dd if=/dev/urandom of=peer1/shared/large_test_1500.bin bs=1M count=1536
+```
+
+This command generates a 1.5 GiB binary file containing random data.
+
+A reproducible file generation script, `generate_test_file.sh`, is included in the project. Run it using:
+
+```bash
+chmod +x generate_test_file.sh
+./generate_test_file.sh
+```
+
+The script preserves the existing test file if it is already present and displays its size and MD5 checksum.
+
 ### Test Procedure
-1. Generate a large binary test file.
-2. Start the tracker server.
-3. Start the source peer and register the test file.
-4. Start another peer to download the file.
-5. Measure the total download duration.
-6. Verify that the downloaded file matches the original file.
-7. Record the file size, number of peers, download time, and test results.
+
+1. Generate the large binary test file.
+2. Start the tracker server using `./tracker`.
+3. Start the source peer using `cd peer1 && ./peer`.
+4. Register the test file at the peer prompt:
+
+   ```
+   share large_test_1500.bin Large file transfer test
+   ```
+
+5. Start the downloading peer in a separate terminal using `cd peer2 && ./peer` from the project root.
+6. Request the file at the peer prompt:
+
+   ```
+   GET large_test_1500.bin.track
+   ```
+
+7. Measure the download duration.
+8. Verify file integrity by comparing the original and downloaded file checksums from the project root:
+
+   ```bash
+   md5sum peer1/shared/large_test_1500.bin peer2/shared/large_test_1500.bin
+   ```
 
 ### Test Results
 - Test file: `large_test_1500.bin`
@@ -86,4 +123,3 @@ Test the peer-to-peer file-sharing system using a large file that requires at le
 - GNU GCC Documentation: https://gcc.gnu.org/onlinedocs/
 - POSIX Threads Documentation: https://man7.org/linux/man-pages/man7/pthreads.7.html
 
-These are reference resources for the project documentation. The team should confirm which resources were actually consulted before submitting the final report. 
