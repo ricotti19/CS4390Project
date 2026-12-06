@@ -37,6 +37,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <stdarg.h>
 
 #define DL_THREADS 3
 #define MAX_PEERS  128
@@ -48,6 +49,20 @@ static int  update_interval = 900;
 static int  my_port = 4001;
 static char my_ip[64] = "127.0.0.1";
 static char shared_dir[256] = "shared";
+
+static char peer_name[64] = "Peer";
+static pthread_mutex_t log_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void plog(const char *fmt, ...)
+{
+    va_list ap;
+    pthread_mutex_lock(&log_mu);
+    printf("%s: ", peer_name);
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    pthread_mutex_unlock(&log_mu);
+}
 
 /* ====================== configuration ====================== */
 
@@ -83,7 +98,7 @@ static void resume_incomplete_downloads(void)
             
             //if the cached track file exists, resume downloading
             if (access(cache_track, F_OK) == 0) {
-                printf("[startup] Found incomplete download: %s. Resuming...\n", name);
+                plog("[startup] Found incomplete download: %s. Resuming...\n", name);
                 download_file(cache_track);
             }
         }
@@ -105,6 +120,16 @@ static int load_configs(void)
     if (n < 2) { fprintf(stderr, "serverThreadConfig.cfg needs: listening port, shared folder\n"); return -1; }
     my_port = atoi(l[0]);
     snprintf(shared_dir, sizeof shared_dir, "%s", l[n - 1]);
+    
+
+    char cwd[256];
+    if (getcwd(cwd, sizeof cwd)) {
+        const char *base = strrchr(cwd, '/');
+        base = base ? base + 1 : cwd;
+        snprintf(peer_name, sizeof peer_name, "%.62s", base);
+        if (peer_name[0] >= 'a' && peer_name[0] <= 'z') 
+            peer_name[0] -= 32;
+    }
     return 0;
 }
 
@@ -364,11 +389,11 @@ static void *serve_conn(void *arg)
         if (write_full(c->fd, out, (size_t)hl + (size_t)size) < 0)
             break;
         if (chunks++ == 0 || strcmp(last_file, tok[1]) != 0) {
-            printf("\n[server] file %s requested by %s\n", tok[1], c->ip);
+            plog("\n[server] file %s requested by %s\n", tok[1], c->ip);
             snprintf(last_file, sizeof last_file, "%s", tok[1]);
         }
     }
-    if (chunks > 0) printf("[server] served %d chunk(s) to %s\n", chunks, c->ip);
+    if (chunks > 0) plog("[server] served %d chunk(s) to %s\n", chunks, c->ip);
     close(c->fd);
     free(c);
     return NULL;
@@ -428,9 +453,9 @@ static void send_updates(void)
         snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d",
                  de->d_name, (long long)st.st_size, my_ip, my_port);
         if (tracker_cmd(msg, rep, sizeof rep) == 0)
-            printf("[updater] %s -> %s\n", msg, rep);
+            plog("[updater] %s -> %s\n", msg, rep);
         else
-            printf("[updater] cannot reach tracker for %s\n", de->d_name);
+            plog("[updater] cannot reach tracker for %s\n", de->d_name);
     }
     closedir(d);
 }
@@ -465,7 +490,7 @@ static void refresh_incomplete_trackers(void)
                         fprintf(f, "%s\n", line);
                     }
                     fclose(f);
-                    printf("[refresher] Re-requested updated tracker file for incomplete download: %s\n", track_name);
+                    plog("[refresher] Re-requested updated tracker file for incomplete download: %s\n", track_name);
                 }
             }
             close(fd);
@@ -640,7 +665,7 @@ static void *dl_worker(void *arg)
                 // stale tracker entry: skip this peer 
                 if (fds[i] < 0) {
                     dead[i] = 1;
-                    printf("[download] cannot connect to %s:%d, trying other peers\n", p->ip, p->port);
+                    plog("[download] cannot connect to %s:%d, trying other peers\n", p->ip, p->port);
                     continue;
                 }
             }
@@ -649,7 +674,7 @@ static void *dl_worker(void *arg)
                 ok = 1;
                 if (!announced[i]) {
                     announced[i] = 1;
-                    printf("[download] %s: thread %d is fetching from %s:%d\n",
+                    plog("[download] %s: thread %d is fetching from %s:%d\n",
                            t->name, w->id, p->ip, p->port);
                 }
             } else {
@@ -662,7 +687,7 @@ static void *dl_worker(void *arg)
         pthread_mutex_lock(&d->mu);
         if (!ok) {
             d->failed = 1;
-            printf("[download] segment %lld unavailable from any peer\n", seg);
+            plog("[download] segment %lld unavailable from any peer\n", seg);
         } else {
             //the data is on disk - from now on we can serve it and report it
             d->have[seg] = 1;
@@ -672,7 +697,7 @@ static void *dl_worker(void *arg)
             int pct = (int)(d->done * 100 / d->nsegs);
             if (pct / 10 > d->lastpct / 10) {
                 d->lastpct = pct;
-                printf("[download] %s: %d%% (thread %d)\n", t->name, pct, w->id);
+                plog("[download] %s: %d%% (thread %d)\n", t->name, pct, w->id);
             }
         }
         pthread_mutex_unlock(&d->mu);
@@ -725,13 +750,13 @@ static void *report_thread(void *arg)
             int pct = (int)(upto * 100 / t->size);
             if (VERBOSE_UPDATES || pct / 10 > printed_pct / 10) {
                 printed_pct = pct;
-                printf("[update] %s: tracker told we hold bytes 0-%lld (%d%%)\n", t->name, upto, pct);
+                plog("[update] %s: tracker told we hold bytes 0-%lld (%d%%)\n", t->name, upto, pct);
             }
         } else if (rc == 0 && strstr(rep, "ferr")) {
-            printf("[update] tracker has no %s.track any more; stopping progress updates\n", t->name);
+            plog("[update] tracker has no %s.track any more; stopping progress updates\n", t->name);
             break;
         } else {
-            if (!warned) printf("[update] could not update tracker for %s, will retry\n", t->name);
+            if (!warned) plog("[update] could not update tracker for %s, will retry\n", t->name);
             warned = 1;
             if (d->finished) break;
             //wait UPDATE_BACKOFF seconds (cv wake-ups from workers are ignored)
@@ -758,14 +783,14 @@ static int download_file(const char *trackpath)
     struct stat st;
     dl_t d;
 
-    if (parse_track(trackpath, &t) != 0) { printf("Bad tracker file %s\n", trackpath); return -1; }
-    if (!safe_name(t.name)) { printf("Unsafe filename in tracker file\n"); return -1; }
+    if (parse_track(trackpath, &t) != 0) { plog("Bad tracker file %s\n", trackpath); return -1; }
+    if (!safe_name(t.name)) { plog("Unsafe filename in tracker file\n"); return -1; }
     qsort(t.peers, (size_t)t.n, sizeof(peer_t), cmp_newest_first);// newest first
 
     snprintf(final_path, sizeof final_path, "%s/%s", shared_dir, t.name);
     snprintf(part, sizeof part, "%s/%s.part", shared_dir, t.name);
 
-    if (access(final_path, F_OK) == 0) { printf("File %s already exists in %s\n", t.name, shared_dir); return 0; }
+    if (access(final_path, F_OK) == 0) { plog("File %s already exists in %s\n", t.name, shared_dir); return 0; }
 
     int fd = open(part, O_RDWR | O_CREAT, 0644);
     if (fd < 0) { perror("open"); return -1; }
@@ -795,7 +820,7 @@ static int download_file(const char *trackpath)
     }
     advance_prefix(&d);
     d.lastpct = (int)(d.done * 100 / d.nsegs);
-    printf("Resuming/Downloading %s (%lld bytes, %lld segments, %lld already present)\n",
+    plog("Resuming/Downloading %s (%lld bytes, %lld segments, %lld already present)\n",
            t.name, t.size, d.nsegs, d.done);
 
     //From now on other peers can fetch our finished segments
@@ -836,7 +861,7 @@ static int download_file(const char *trackpath)
     }
 
     if (d.failed || d.done != d.nsegs) {
-        printf("Download of %s incomplete (%lld/%lld segments). Partial data kept in %s\n",
+        plog("Download of %s incomplete (%lld/%lld segments). Partial data kept in %s\n",
                t.name, d.done, d.nsegs, part);
         goto out;                      
     }
@@ -844,12 +869,12 @@ static int download_file(const char *trackpath)
     /* fd stays open and registered while we hash, so the finished segments
      * keep being served until the verified file replaces the .part file. */
     if (md5_file(part, md5) != 0) {
-        printf("Cannot compute MD5 for %s; partial file retained\n", part);
+        plog("Cannot compute MD5 for %s; partial file retained\n", part);
         goto out;
     }
 
     if (strcasecmp(md5, t.md5) != 0) {
-        printf("File %s checksum mismatch (got %s, expected %s)\n", t.name, md5, t.md5);
+        plog("File %s checksum mismatch (got %s, expected %s)\n", t.name, md5, t.md5);
         /* Without per-chunk hashes we cannot tell which chunk is bad so
          * discard this attempt (stop serving it first) but keep the tracker */
         unregister_dl(&d);
@@ -872,7 +897,7 @@ out:
     pthread_mutex_destroy(&d.mu);
     if (result != 0) return -1;
 
-    printf("File %s download complete, MD5 verified (%s)\n", t.name, md5);
+    plog("File %s download complete, MD5 verified (%s)\n", t.name, md5);
 
     if (remove(trackpath) != 0)
         perror("remove cached tracker");
@@ -881,9 +906,9 @@ out:
     snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d",
              t.name, t.size, my_ip, my_port);
     if (tracker_cmd(msg, rep, sizeof rep) == 0)
-        printf("[tracker] %s\n", rep);
+        plog("[tracker] %s\n", rep);
     else
-        printf("[tracker] registration failed; periodic updater will retry\n");
+        plog("[tracker] registration failed; periodic updater will retry\n");
 
     return 0;
 }
@@ -893,7 +918,7 @@ out:
 static void cmd_list(void)
 {
     int fd = tracker_open("REQ LIST");
-    if (fd < 0) { printf("Cannot connect to tracker %s:%d\n", tracker_ip, tracker_port); return; }
+    if (fd < 0) { plog("Cannot connect to tracker %s:%d\n", tracker_ip, tracker_port); return; }
     char line[MAX_LINE];
     while (read_line(fd, line, sizeof line) >= 0) {
         puts(line);
@@ -909,17 +934,18 @@ static void cmd_get(const char *arg)
     size_t l = strlen(arg);
     if (l > 6 && !strcmp(arg + l - 6, ".track")) snprintf(name, sizeof name, "%s", arg);
     else snprintf(name, sizeof name, "%s.track", arg);
-    if (!safe_name(name)) { printf("Invalid file name\n"); return; }
+    if (!safe_name(name)) { plog("Invalid file name\n"); return; }
+    plog("Get %s\n", name);
 
     char msg[400];
     snprintf(msg, sizeof msg, "GET %s", name);
     int fd = tracker_open(msg);
-    if (fd < 0) { printf("Cannot connect to tracker %s:%d\n", tracker_ip, tracker_port); return; }
+    if (fd < 0) { plog("Cannot connect to tracker %s:%d\n", tracker_ip, tracker_port); return; }
 
     char line[MAX_LINE];
-    if (read_line(fd, line, sizeof line) < 0) { printf("No reply from tracker\n"); close(fd); return; }
+    if (read_line(fd, line, sizeof line) < 0) { plog("No reply from tracker\n"); close(fd); return; }
     if (strcmp(line, "<REP GET BEGIN>") != 0) {
-        printf("Tracker replied: %s\n", line);
+        plog("Tracker replied: %s\n", line);
         close(fd);
         return;
     }
@@ -943,22 +969,22 @@ static void cmd_get(const char *arg)
 
     char have[40] = "";
     if (!got_end || md5_file(path, have) != 0 || strcasecmp(have, want) != 0) {
-        printf("Tracker file MD5 mismatch (got %s, expected %s) - discarded\n", have, want);
+        plog("Tracker file MD5 mismatch (got %s, expected %s) - discarded\n", have, want);
         remove(path);
         return;
     }
-    printf("Tracker file %s received, MD5 OK (%s), saved to %s\n", name, have, path);
+    plog("Tracker file %s received, MD5 OK (%s), saved to %s\n", name, have, path);
     download_file(path);
 }
 
 static void cmd_share(char **tok, int n)
 {
-    if (n < 2 || !safe_name(tok[1])) { printf("usage: share filename [description]\n"); return; }
+    if (n < 2 || !safe_name(tok[1])) { plog("usage: share filename [description]\n"); return; }
     char path[600], md5[40], desc[300] = "";
     snprintf(path, sizeof path, "%s/%s", shared_dir, tok[1]);
     struct stat st;
-    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { printf("%s not found in %s\n", tok[1], shared_dir); return; }
-    if (md5_file(path, md5) != 0) { printf("Cannot compute MD5\n"); return; }
+    if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) { plog("%s not found in %s\n", tok[1], shared_dir); return; }
+    if (md5_file(path, md5) != 0) { plog("Cannot compute MD5\n"); return; }
 
     for (int i = 2; i < n; i++) {
         size_t remaining = sizeof desc - strlen(desc) - 1;
@@ -977,9 +1003,9 @@ static void cmd_share(char **tok, int n)
     char msg[MAX_LINE], rep[MAX_LINE];
     snprintf(msg, sizeof msg, "createtracker %s %lld %s %s %s %d",
              tok[1], (long long)st.st_size, desc, md5, my_ip, my_port);
-    printf("sending: <%s>\n", msg);
-    if (tracker_cmd(msg, rep, sizeof rep) == 0) printf("tracker: %s\n", rep);
-    else printf("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
+    plog("sending: <%s>\n", msg);
+    if (tracker_cmd(msg, rep, sizeof rep) == 0) plog("tracker: %s\n", rep);
+    else plog("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
 }
 
 static void help(void)
@@ -1012,7 +1038,7 @@ int main(void)
     pthread_detach(ts);
     pthread_detach(tu);
 
-    printf("Peer %s:%d  | tracker %s:%d | shared folder '%s' | update every %ds\n",
+    plog("%s:%d | tracker %s:%d | shared folder '%s' | update every %ds\n",
            my_ip, my_port, tracker_ip, tracker_port, shared_dir, update_interval);
     help();
 
@@ -1038,9 +1064,9 @@ int main(void)
         else if (!strcasecmp(tok[0], "update")) send_updates();
         else if (!strcasecmp(tok[0], "createtracker") || !strcasecmp(tok[0], "updatetracker")) {
             char rep[MAX_LINE];
-            if (tracker_cmd(line, rep, sizeof rep) == 0) printf("tracker: %s\n", rep);
-            else printf("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
-        } else printf("Unknown command. Type 'help'.\n");
+            if (tracker_cmd(line, rep, sizeof rep) == 0) plog("tracker: %s\n", rep);
+            else plog("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
+        } else plog("Unknown command. Type 'help'.\n");
     }
     return 0;
 }
