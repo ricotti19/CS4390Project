@@ -21,6 +21,7 @@ fi
 
 TRACKER_IP="$1"
 TRACKER_PORT=3490
+PEER_TIMEOUT=1800   # seconds of silence before the tracker drops a peer
 
 # Basic IPv4 format validation (prevents typos like 192.168.1)
 if [[ ! "$TRACKER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -28,8 +29,8 @@ if [[ ! "$TRACKER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
-# Tracker config: line1 = port, line2 = shared dir for .track files
-printf "%s\ntorrents\n" "$TRACKER_PORT" > sconfig
+# Tracker config: line1 = port, line2 = shared dir for .track files, line3 = dead-peer timeout (s)
+printf "%s\ntorrents\n%s\n" "$TRACKER_PORT" "$PEER_TIMEOUT" > sconfig
 mkdir -p torrents
 
 # Generate peer directories and config files
