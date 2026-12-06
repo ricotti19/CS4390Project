@@ -125,5 +125,7 @@ The script preserves the existing test file if it is already present and display
 
 ## Notes
 • .sh files: Human-readable shell script interpreted line-by-line by the OS to automate commands
+
 • .c files: The C source code that must be compiled into machine code before execution
+
 • .bin files: Non-readable compiled binary data / machine code executed directly by hardware/installers
