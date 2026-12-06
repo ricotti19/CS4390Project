@@ -447,9 +447,9 @@ static void send_updates(void)
         struct stat st;
         if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) continue;
 
-        char msg[MAX_LINE], rep[MAX_LINE];
+        char msg[MAX_LINE];
         snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d",
-                 de->d_name, (long long)st.st_size, my_ip, my_port);
+        de->d_name, (long long)st.st_size, my_ip, my_port);
     }
     closedir(d);
 }
@@ -684,10 +684,9 @@ static void *dl_worker(void *arg)
         } else {
             //the data is on disk - from now on we can serve it and report it
             d->have[seg] = 1;
-            d->done++;
+            d->done++; 
             advance_prefix(d);
             pthread_cond_signal(&d->cv);
-            int pct = (int)(d->done * 100 / d->nsegs);
         }
         pthread_mutex_unlock(&d->mu);
         if (!ok) break;
