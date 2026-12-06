@@ -1,5 +1,5 @@
 /*
- * peer.c - peer program
+ * peer.c - peer program for the P2P file sharing project
  *
  * Threads:
  *   - main thread     : interactive prompt (manual commands for testing/demo)
@@ -24,7 +24,6 @@
  *   reply   : <GET ok N>\n  followed by N raw bytes
  *             <GET invalid>\n  if chunk_size > 1024 or request is bad
  */
-
 #define _GNU_SOURCE
 #include "common.h"
 #include <pthread.h>
@@ -50,6 +49,7 @@ static int  update_interval = 900;
 static int  my_port = 4001;
 static char my_ip[64] = "127.0.0.1";
 static char shared_dir[256] = "shared";
+static int serve_delay_us = 0;
 
 static char peer_name[64] = "Peer";
 static pthread_mutex_t log_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -383,7 +383,9 @@ static void *serve_conn(void *arg)
                 break;
             continue;
         }
-
+        
+        if (serve_delay_us > 0) 
+            usleep((useconds_t)serve_delay_us);
         char out[CHUNK_SIZE + 64];
         int hl = snprintf(out, 64, "<GET ok %lld>\n", size);
         memcpy(out + hl, data, (size_t)size);
@@ -1082,5 +1084,8 @@ int main(int argc, char **argv)
             else plog("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
         } else plog("Unknown command. Type 'help'.\n");
     }
+    char dl[1][256];
+    if (read_cfg("serveDelay.cfg", dl, 1) == 1)
+        serve_delay_us = atoi(dl[0]);
     return 0;
 }
