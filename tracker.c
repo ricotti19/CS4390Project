@@ -5,7 +5,10 @@
  * one small .track file per shared file in torrents/, listing who has what.
  * Peers ask the tracker "who has this file?" and then download from each other.
  *
- * Config file "sconfig": line 1 = port number, line 2 = shared directory
+ * Config file "sconfig" (all three lines are required, there are no built-in defaults):
+ *   line 1 = port number (1-65535)
+ *   line 2 = shared directory (where the .track files live)
+ *   line 3 = dead-peer timeout in seconds (a peer silent for longer is purged)
  * Commands handled:
  *   <REQ LIST>
  *   <GET filename.track>
@@ -25,39 +28,93 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/time.h>
+#include <stdint.h>
+#include <limits.h>
 
-#define PEER_TIMEOUT 1800   /* if seconds pass without an update, can assume peer is dead */
+#define CONFIG_PATH   "sconfig"
+#define MAX_TIMEOUT   (365LL * 24 * 3600)   /* sanity cap on the configured timeout */
+#define IO_TIMEOUT_S  10                    /* per-connection send/recv timeout */
 
-static int  server_port = 3490;
-static char shared_dir[256] = "torrents";
+/* All of these come from sconfig; load_config() fills them in or fails. */
+static int  server_port  = 0;
+static long peer_timeout = 0;      /* seconds without an update before a peer is considered dead */
+static char shared_dir[256] = "";
 static pthread_mutex_t file_lock = PTHREAD_MUTEX_INITIALIZER;  
 
 typedef struct { int fd; char ip[INET_ADDRSTRLEN]; } conn_t;
 
 /* ---------- small helpers ---------- */
 
-static void reply(int fd, const char *fmt, ...)
+/* Returns 0 on success, -1 if the message could not be formatted or sent. */
+static int reply(int fd, const char *fmt, ...)
 {
     char buf[MAX_LINE];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    write_full(fd, buf, strlen(buf));
+    if (n < 0) return -1;
+    if ((size_t)n >= sizeof buf) n = sizeof buf - 1;   /* truncated: send what fits */
+    if (write_full(fd, buf, (size_t)n) != 0) {
+        fprintf(stderr, "[tracker] send failed: %s\n", strerror(errno));
+        return -1;
+    }
+    return 0;
 }
 
+/* Read one config line, strip surrounding whitespace. Returns 0 or -1. */
+static int config_line(FILE *f, char *out, size_t max)
+{
+    if (!fgets(out, (int)max, f)) return -1;
+    if (!strchr(out, '\n') && !feof(f)) return -1;        /* line too long */
+    size_t len = strlen(out);
+    while (len > 0 && isspace((unsigned char)out[len - 1])) out[--len] = '\0';
+    char *p = out;
+    while (*p && isspace((unsigned char)*p)) p++;
+    memmove(out, p, strlen(p) + 1);
+    return out[0] ? 0 : -1;
+}
+
+/* Load port, shared dir and dead-peer timeout from the config file.
+ * Prints a specific message to stderr and returns -1 on any problem. */
 static int load_config(const char *path)
 {
     FILE *f = fopen(path, "r");
     char line[256];
-    if (!f) return -1;
-    if (!fgets(line, sizeof line, f)) { fclose(f); return -1; }
-    server_port = atoi(line);
-    if (!fgets(line, sizeof line, f)) { fclose(f); return -1; }
-    line[strcspn(line, "\r\n")] = '\0';
+    long long v;
+    if (!f) {
+        fprintf(stderr, "Cannot open %s: %s\n", path, strerror(errno));
+        return -1;
+    }
+
+    if (config_line(f, line, sizeof line) != 0 || parse_decimal(line, 65535, &v) != 0 || v < 1) {
+        fprintf(stderr, "%s line 1: expected a port number (1-65535)\n", path);
+        goto fail;
+    }
+    server_port = (int)v;
+
+    if (config_line(f, line, sizeof line) != 0) {
+        fprintf(stderr, "%s line 2: expected the shared directory name\n", path);
+        goto fail;
+    }
+    if (strlen(line) >= sizeof shared_dir - 80) {      /* leave room for "/<name>.track.tmp" */
+        fprintf(stderr, "%s line 2: shared directory path is too long\n", path);
+        goto fail;
+    }
     snprintf(shared_dir, sizeof shared_dir, "%s", line);
+
+    if (config_line(f, line, sizeof line) != 0 || parse_decimal(line, MAX_TIMEOUT, &v) != 0 || v < 1) {
+        fprintf(stderr, "%s line 3: expected the dead-peer timeout in seconds (1-%lld)\n",
+                path, MAX_TIMEOUT);
+        goto fail;
+    }
+    peer_timeout = (long)v;
+
     fclose(f);
-    return server_port > 0 ? 0 : -1;
+    return 0;
+fail:
+    fclose(f);
+    return -1;
 }
 
 static int valid_md5(const char *s)
@@ -67,11 +124,16 @@ static int valid_md5(const char *s)
     return 1;
 }
 
-static int all_digits(const char *s)
+static int valid_ip(const char *s)
 {
-    if (!*s) return 0;
-    for (; *s; s++) if (!isdigit((unsigned char)*s)) return 0;
-    return 1;
+    struct in_addr a;
+    return inet_pton(AF_INET, s, &a) == 1;
+}
+
+static int valid_port(const char *s)
+{
+    long long v;
+    return parse_decimal(s, 65535, &v) == 0 && v >= 1;
 }
 
 /* ---------- createtracker ---------- */
@@ -101,7 +163,10 @@ static void handle_createtracker(int fd, char *args, const char *client)
 {
     char *tok[64];
     int n = split_ws(args, tok, 64);
-    if (n < 6) { reply(fd, "<createtracker fail>\n"); return; }
+    if (n < 6 || n >= 64) {      /* too few tokens, or so many that split_ws may have truncated */
+        reply(fd, "<createtracker fail>\n");
+        return;
+    }
 
     const char *fname = tok[0], *size_s = tok[1];
     const char *md5 = tok[n - 3], *ip = tok[n - 2], *port_s = tok[n - 1];
@@ -119,14 +184,20 @@ static void handle_createtracker(int fd, char *args, const char *client)
         }
     }
 
-    if (!safe_name(fname) || !all_digits(size_s) || !valid_md5(md5) ||
-        !all_digits(port_s) || atoi(port_s) <= 0 || atoi(port_s) > 65535) {
+    long long size_v;
+    if (!safe_name(fname) || parse_decimal(size_s, LLONG_MAX, &size_v) != 0 ||
+        !valid_md5(md5) || !valid_ip(ip) || !valid_port(port_s)) {
+        printf("[tracker] createtracker from %s rejected: invalid arguments\n", client);
         reply(fd, "<createtracker fail>\n");
         return;
     }
 
     char path[600];
-    snprintf(path, sizeof path, "%s/%s.track", shared_dir, fname);
+    int plen = snprintf(path, sizeof path, "%s/%s.track", shared_dir, fname);
+    if (plen < 0 || (size_t)plen >= sizeof path) {
+        reply(fd, "<createtracker fail>\n");
+        return;
+    }
 
     pthread_mutex_lock(&file_lock);
     if (access(path, F_OK) == 0) {                 /* already exists */
@@ -137,18 +208,25 @@ static void handle_createtracker(int fd, char *args, const char *client)
     }
     FILE *f = fopen(path, "w");
     if (!f) {
+        int err = errno;
         pthread_mutex_unlock(&file_lock);
+        fprintf(stderr, "[tracker] cannot create %s: %s\n", path, strerror(err));
         reply(fd, "<createtracker fail>\n");
         return;
     }
-    /* Tracker file format */
-    fprintf(f, "Filename: %s\n", fname);
-    fprintf(f, "Filesize: %s\n", size_s);
-    fprintf(f, "Description: %s\n", desc);
-    fprintf(f, "MD5: %s\n", md5);
-    fprintf(f, "#list of peers follows next\n");
-    fprintf(f, "%s:%s:0:%s:%ld\n", ip, port_s, size_s, (long)time(NULL));
-    int ok = (fclose(f) == 0);
+    /* Tracker file format. Any failed write marks the whole file bad. */
+    int ok = 1;
+    ok &= fprintf(f, "Filename: %s\n", fname) > 0;
+    ok &= fprintf(f, "Filesize: %s\n", size_s) > 0;
+    ok &= fprintf(f, "Description: %s\n", desc) > 0;
+    ok &= fprintf(f, "MD5: %s\n", md5) > 0;
+    ok &= fprintf(f, "#list of peers follows next\n") > 0;
+    ok &= fprintf(f, "%s:%s:0:%s:%ld\n", ip, port_s, size_s, (long)time(NULL)) > 0;
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) {
+        fprintf(stderr, "[tracker] error writing %s: %s\n", path, strerror(errno));
+        remove(path);                 /* never leave a half-written tracker file behind */
+    }
     pthread_mutex_unlock(&file_lock);
 
     if (ok) printf("[tracker] created %s.track for %s:%s (from %s)\n", fname, ip, port_s, client);
@@ -177,7 +255,7 @@ static void handle_createtracker(int fd, char *args, const char *client)
  *   - same ip:port as the updating peer   -> replaced by the new range + a
  *                                            fresh timestamp (extra duplicate
  *                                            lines for the same peer are dropped)
- *   - another peer older than PEER_TIMEOUT-> dropped (considered dead)
+ *   - another peer older than peer_timeout-> dropped (considered dead)
  *   - any other peer                      -> copied unchanged
  * If the peer wasn't present, a new line is appended at the end.
  *
@@ -189,39 +267,61 @@ static int update_track(const char *path, const char *ip, int port,
                         long long s, long long e)
 {
     FILE *f = fopen(path, "r");
-    if (!f) return -1;
+    if (!f) {
+        fprintf(stderr, "[tracker] cannot open %s: %s\n", path, strerror(errno));
+        return -1;
+    }
     char tmp[620];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int tl = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (tl < 0 || (size_t)tl >= sizeof tmp) { fclose(f); return -1; }
     FILE *o = fopen(tmp, "w");
-    if (!o) { fclose(f); return -1; }
+    if (!o) {
+        fprintf(stderr, "[tracker] cannot create %s: %s\n", tmp, strerror(errno));
+        fclose(f);
+        return -1;
+    }
 
     char line[MAX_LINE];
-    int found = 0;
+    int found = 0, ok = 1;
     time_t now = time(NULL);
-    while (fgets(line, sizeof line, f)) {
+    while (ok && fgets(line, sizeof line, f)) {
         char pip[64]; int pport; long long ps, pe; long pts;
         if (parse_peer_line(line, pip, &pport, &ps, &pe, &pts)) {
              /* same peer: refresh */
-            if (!strcmp(pip, ip) && pport == port) {     
-                if (!found)
-                    fprintf(o, "%s:%d:%lld:%lld:%ld\n", ip, port, s, e, (long)now);
+            if (!strcmp(pip, ip) && pport == port) {
+                if (!found &&
+                    fprintf(o, "%s:%d:%lld:%lld:%ld\n", ip, port, s, e, (long)now) < 0)
+                    ok = 0;
                 found = 1;
                 continue;
             }
              /* dead peer: remove */
-            if (now - pts > PEER_TIMEOUT) {               
+            if (now - pts > peer_timeout) {
                 printf("[tracker] removed dead peer %s:%d\n", pip, pport);
                 continue;
             }
         }
-        fputs(line, o);
-        if (line[strlen(line) - 1] != '\n') fputc('\n', o);
+        if (fputs(line, o) == EOF) { ok = 0; break; }
+        if (line[strlen(line) - 1] != '\n' && fputc('\n', o) == EOF) ok = 0;
     }
-    if (!found) fprintf(o, "%s:%d:%lld:%lld:%ld\n", ip, port, s, e, (long)now);
+    if (ferror(f)) ok = 0;                       /* read error, not just EOF */
+    if (ok && !found &&
+        fprintf(o, "%s:%d:%lld:%lld:%ld\n", ip, port, s, e, (long)now) < 0)
+        ok = 0;
 
     fclose(f);
-    if (fclose(o) != 0) { remove(tmp); return -1; }
-    return rename(tmp, path);
+    if (fclose(o) != 0) ok = 0;
+    if (!ok) {
+        fprintf(stderr, "[tracker] error rewriting %s: %s\n", path, strerror(errno));
+        remove(tmp);                             /* original is left untouched */
+        return -1;
+    }
+    if (rename(tmp, path) != 0) {
+        fprintf(stderr, "[tracker] rename %s -> %s failed: %s\n", tmp, path, strerror(errno));
+        remove(tmp);
+        return -1;
+    }
+    return 0;
 }
 
 /* args: filename start_bytes end_bytes ip port */
@@ -234,13 +334,19 @@ static void handle_updatetracker(int fd, char *args, const char *client)
         return;
     }
     const char *fname = tok[0];
-    if (!all_digits(tok[1]) || !all_digits(tok[2]) || !all_digits(tok[4]) ||
-        atoll(tok[1]) > atoll(tok[2])) {
+    long long sb, eb;
+    if (parse_decimal(tok[1], LLONG_MAX, &sb) != 0 || parse_decimal(tok[2], LLONG_MAX, &eb) != 0 ||
+        sb > eb || !valid_ip(tok[3]) || !valid_port(tok[4])) {
+        printf("[tracker] updatetracker %s from %s rejected: invalid arguments\n", fname, client);
         reply(fd, "<updatetracker %s fail>\n", fname);
         return;
     }
     char path[600];
-    snprintf(path, sizeof path, "%s/%s.track", shared_dir, fname);
+    int plen = snprintf(path, sizeof path, "%s/%s.track", shared_dir, fname);
+    if (plen < 0 || (size_t)plen >= sizeof path) {
+        reply(fd, "<updatetracker %s fail>\n", fname);
+        return;
+    }
 
     pthread_mutex_lock(&file_lock);
     if (access(path, F_OK) != 0) {
@@ -248,7 +354,7 @@ static void handle_updatetracker(int fd, char *args, const char *client)
         reply(fd, "<updatetracker %s ferr>\n", fname);
         return;
     }
-    int rc = update_track(path, tok[3], atoi(tok[4]), atoll(tok[1]), atoll(tok[2]));
+    int rc = update_track(path, tok[3], atoi(tok[4]), sb, eb);
     pthread_mutex_unlock(&file_lock);
 
     if (rc == 0) {
@@ -286,11 +392,16 @@ static void handle_list(int fd, const char *client)
     char *body = NULL;
     size_t blen = 0;
     FILE *m = open_memstream(&body, &blen);
-    if (!m) { reply(fd, "<REP LIST 0>\n<REP LIST END>\n"); return; }
+    if (!m) {
+        fprintf(stderr, "[tracker] LIST: open_memstream failed: %s\n", strerror(errno));
+        reply(fd, "<REP LIST 0>\n<REP LIST END>\n");
+        return;
+    }
 
     int count = 0;
     pthread_mutex_lock(&file_lock);
     DIR *d = opendir(shared_dir);
+    if (!d) fprintf(stderr, "[tracker] LIST: cannot open %s: %s\n", shared_dir, strerror(errno));
     struct dirent *de;
     while (d && (de = readdir(d)) != NULL) {
         size_t l = strlen(de->d_name);
@@ -298,9 +409,13 @@ static void handle_list(int fd, const char *client)
 
         char path[600], line[MAX_LINE], name[256] = "", md5[64] = "";
         long long size = 0;
-        snprintf(path, sizeof path, "%s/%s", shared_dir, de->d_name);
+        int pl = snprintf(path, sizeof path, "%s/%s", shared_dir, de->d_name);
+        if (pl < 0 || (size_t)pl >= sizeof path) continue;
         FILE *f = fopen(path, "r");
-        if (!f) continue;
+        if (!f) {
+            fprintf(stderr, "[tracker] LIST: cannot read %s: %s\n", path, strerror(errno));
+            continue;
+        }
         while (fgets(line, sizeof line, f)) {
             if (!strncmp(line, "Filename:", 9)) sscanf(line + 9, "%255s", name);
             else if (!strncmp(line, "Filesize:", 9)) size = atoll(line + 9);
@@ -311,13 +426,21 @@ static void handle_list(int fd, const char *client)
     }
     if (d) closedir(d);
     pthread_mutex_unlock(&file_lock);
-    fclose(m);
+    if (fclose(m) != 0) {            /* body may be incomplete: report nothing rather than garbage */
+        fprintf(stderr, "[tracker] LIST: memstream error: %s\n", strerror(errno));
+        free(body);
+        reply(fd, "<REP LIST 0>\n<REP LIST END>\n");
+        return;
+    }
 
-    reply(fd, "<REP LIST %d>\n", count);
-    if (blen) write_full(fd, body, blen);
-    reply(fd, "<REP LIST END>\n");
+    int sent_ok = reply(fd, "<REP LIST %d>\n", count) == 0 &&
+                  (blen == 0 || write_full(fd, body, blen) == 0) &&
+                  reply(fd, "<REP LIST END>\n") == 0;
     free(body);
-    printf("[tracker] LIST request from %s handled (%d files)\n", client, count);
+    if (sent_ok)
+        printf("[tracker] LIST request from %s handled (%d files)\n", client, count);
+    else
+        fprintf(stderr, "[tracker] LIST reply to %s was not fully sent\n", client);
 }
 
 /* ---------- GET ---------- */
@@ -349,30 +472,50 @@ static void handle_get(int fd, const char *name, const char *client)
         return;
     }
     char path[600], md5[40];
-    snprintf(path, sizeof path, "%s/%s", shared_dir, name);
+    int pl = snprintf(path, sizeof path, "%s/%s", shared_dir, name);
+    if (pl < 0 || (size_t)pl >= sizeof path) { reply(fd, "<GET ferr>\n"); return; }
 
+    /* Read the whole file into memory under the lock, then send after unlocking so
+     * a slow client can't stall every other request. */
+    char *data = NULL;
+    size_t dlen = 0;
+    int ok = 0;
     pthread_mutex_lock(&file_lock);
     FILE *f = fopen(path, "r");
-    if (!f || md5_file(path, md5) != 0) {
-        if (f) fclose(f);
-        pthread_mutex_unlock(&file_lock);
-        printf("[tracker] GET %s from %s: no such tracker file\n", name, client);
+    if (f) {
+        FILE *m = open_memstream(&data, &dlen);
+        if (m) {
+            char buf[MAX_LINE];
+            size_t r;
+            int werr = 0;
+            while ((r = fread(buf, 1, sizeof buf, f)) > 0)
+                if (fwrite(buf, 1, r, m) != r) { werr = 1; break; }
+            if (!werr && !ferror(f)) {
+                ok = 1;
+            }
+            if (fclose(m) != 0) ok = 0;
+        }
+        fclose(f);
+        if (ok && md5_file(path, md5) != 0) ok = 0;
+    }
+    int err = errno;
+    pthread_mutex_unlock(&file_lock);
+
+    if (!ok) {
+        free(data);
+        printf("[tracker] GET %s from %s: no such tracker file (%s)\n", name, client,
+               strerror(err));
         reply(fd, "<GET ferr>\n");
         return;
     }
-    reply(fd, "<REP GET BEGIN>\n");
-    char buf[MAX_LINE];
-    size_t r, last = '\n';
-    while ((r = fread(buf, 1, sizeof buf, f)) > 0) {
-        write_full(fd, buf, r);
-        last = (unsigned char)buf[r - 1];
-    }
-    if (last != '\n') write_full(fd, "\n", 1);
-    fclose(f);
-    pthread_mutex_unlock(&file_lock);
 
-    reply(fd, "<REP GET END %s>\n", md5);
-    printf("[tracker] GET %s served to %s\n", name, client);
+    int sent_ok = reply(fd, "<REP GET BEGIN>\n") == 0 &&
+                  (dlen == 0 || write_full(fd, data, dlen) == 0) &&
+                  (dlen == 0 || data[dlen - 1] == '\n' || write_full(fd, "\n", 1) == 0) &&
+                  reply(fd, "<REP GET END %s>\n", md5) == 0;
+    free(data);
+    if (sent_ok) printf("[tracker] GET %s served to %s\n", name, client);
+    else fprintf(stderr, "[tracker] GET %s: transfer to %s failed\n", name, client);
 }
 
 /* ---------- worker thread--------- */
@@ -382,7 +525,14 @@ static void *worker(void *arg)
     conn_t *c = arg;
     char line[MAX_LINE];
 
-    if (read_line(c->fd, line, sizeof line) > 0) {
+    int got = read_line(c->fd, line, sizeof line);
+    if (got < 0) {
+        printf("[tracker] %s: no request received (%s)\n", c->ip,
+               errno == EAGAIN || errno == EWOULDBLOCK ? "timed out" : "connection closed or read error");
+    } else if (got == 0) {
+        printf("[tracker] %s: empty request\n", c->ip);
+        reply(c->fd, "<Unknown command>\n");
+    } else {
         strip_brackets(line);
 
         char *leadingSp = line;
@@ -403,7 +553,7 @@ static void *worker(void *arg)
         } else if (!strcasecmp(cmd, "GET")) {
             char *tok[4];
             int n = split_ws(rest, tok, 4);
-            if (n >= 1) handle_get(c->fd, tok[0], c->ip);
+            if (n == 1) handle_get(c->fd, tok[0], c->ip);
             else reply(c->fd, "<GET ferr>\n");
         } else if (!strcasecmp(cmd, "createtracker")) {
             handle_createtracker(c->fd, rest, c->ip);
@@ -427,53 +577,77 @@ int main(void)
     signal(SIGPIPE, SIG_IGN);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
-    if (load_config("sconfig") != 0) {
-        fprintf(stderr, "Cannot read sconfig (line 1: port, line 2: shared dir)\n");
+    if (load_config(CONFIG_PATH) != 0) {
+        fprintf(stderr, "Config format: line 1 = port, line 2 = shared dir, "
+                        "line 3 = dead-peer timeout (seconds)\n");
         return 1;
     }
-    mkdir(shared_dir, 0755);
+    if (mkdir(shared_dir, 0755) != 0 && errno != EEXIST) {
+        fprintf(stderr, "Cannot create shared dir '%s': %s\n", shared_dir, strerror(errno));
+        return 1;
+    }
+    if (access(shared_dir, R_OK | W_OK | X_OK) != 0) {
+        fprintf(stderr, "Shared dir '%s' is not usable: %s\n", shared_dir, strerror(errno));
+        return 1;
+    }
 
     int sockid = socket(AF_INET, SOCK_STREAM, 0);
     if (sockid < 0) { perror("socket"); return 1; }
     int yes = 1;
-    setsockopt(sockid, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes);
+    if (setsockopt(sockid, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof yes) < 0)
+        perror("setsockopt(SO_REUSEADDR)");           /* not fatal */
 
     struct sockaddr_in server_addr;
     memset(&server_addr, 0, sizeof server_addr);
     server_addr.sin_family = AF_INET;
-    server_addr.sin_port = htons(server_port);
-    server_addr.sin_addr.s_addr = htonl(INADDR_ANY);   
+    server_addr.sin_port = htons((uint16_t)server_port);
+    server_addr.sin_addr.s_addr = htonl(INADDR_ANY);   /* listen on all local interfaces */
     if (bind(sockid, (struct sockaddr *)&server_addr, sizeof server_addr) < 0) {
-        perror("bind");
+        fprintf(stderr, "bind to port %d failed: %s\n", server_port, strerror(errno));
+        close(sockid);
         return 1;
     }
-    if (listen(sockid, 20) < 0) { perror("listen"); return 1; }
+    if (listen(sockid, 20) < 0) { perror("listen"); close(sockid); return 1; }
 
-    printf("Tracker server ready on port %d, shared dir '%s'\n", server_port, shared_dir);
+    printf("Tracker server ready on port %d, shared dir '%s', dead-peer timeout %lds\n",
+           server_port, shared_dir, peer_timeout);
 
     for (;;) {
         struct sockaddr_in client_addr;
         socklen_t clilen = sizeof client_addr;
         int fd = accept(sockid, (struct sockaddr *)&client_addr, &clilen);
         if (fd < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR || errno == ECONNABORTED) continue;
             perror("accept");
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+                sleep(1);                              /* out of resources: don't spin */
             continue;
         }
         conn_t *c = malloc(sizeof *c);
-        if (!c) { close(fd); continue; }
+        if (!c) {
+            fprintf(stderr, "[tracker] out of memory, dropping connection\n");
+            close(fd);
+            continue;
+        }
         c->fd = fd;
 
-        struct timeval timeout = { 10, 0 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
-        /* socket, level, option a)name, b)value, c)length 
-        *returns -1 on error, 0 otherwise  */
-        
-        
-        inet_ntop(AF_INET, &client_addr.sin_addr, c->ip, sizeof c->ip);
-         /* new worker thread per connection */
-        pthread_t tid;  
-        if (pthread_create(&tid, NULL, worker, c) != 0) {
+        struct timeval timeout = { IO_TIMEOUT_S, 0 };
+        if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) < 0 ||
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout) < 0) {
+            perror("setsockopt(timeout)");             /* a stuck client could hang a thread */
+            close(fd);
+            free(c);
+            continue;
+        }
+
+        if (!inet_ntop(AF_INET, &client_addr.sin_addr, c->ip, sizeof c->ip))
+            snprintf(c->ip, sizeof c->ip, "unknown");
+
+        /* new worker thread per connection */
+        pthread_t tid;
+        int rc = pthread_create(&tid, NULL, worker, c);
+        if (rc != 0) {
+            fprintf(stderr, "[tracker] pthread_create failed: %s\n", strerror(rc));
             close(fd);
             free(c);
             continue;
