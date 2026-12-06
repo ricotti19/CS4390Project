@@ -40,14 +40,9 @@ for i in $(seq 1 13); do
     printf "%s\nshared\n" "$((4000 + i))" > $p/serverThreadConfig.cfg
 done
 
-
-# Generate test files for peer1 if they don't already exist
-if [[ ! -f peer1/shared/hello.txt ]]; then
-    printf "line %d: hello from peer1, P2P final test file\n" {1..200} > peer1/shared/hello.txt
-fi
-
-if [[ ! -f peer1/shared/data.bin ]]; then
-    head -c 1048576 /dev/urandom > peer1/shared/data.bin
+# Peer 1 shares only the small file (Peer 2's large file comes from generate_test_file.sh)
+if [[ ! -f peer1/shared/small.bin ]]; then
+    head -c 1048576 /dev/urandom > peer1/shared/small.bin
 fi
 
 echo "Setup done for 13 peers. Tracker = $TRACKER_IP:$TRACKER_PORT"
