@@ -1,5 +1,5 @@
 /*
- * peer.c - peer program for the P2P file sharing project
+ * peer.c - peer program
  *
  * Threads:
  *   - main thread     : interactive prompt (manual commands for testing/demo)
