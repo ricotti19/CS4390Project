@@ -38,6 +38,7 @@ echo "t=${T_GROUP2}s: starting Peers 9-13"
 for i in 9 10 11 12 13; do start_leech $i; done
 
 until grep -q "large.bin download complete" "$LOGDIR"/peer{3..8}.log 2>/dev/null; do sleep 1; done
+sleep $T_KILL_DELAY
 kill -TERM "$PID1" "$PID2" 2>/dev/null
 sleep 1
 tail -n 1 "$LOGDIR/peer1.log" "$LOGDIR/peer2.log"
