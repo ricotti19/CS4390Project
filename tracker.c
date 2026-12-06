@@ -1,10 +1,12 @@
 /*
- * Concept: matchmaker, in the sense it doesn't directly interact with the shared files, but rather keeps 1 small text file / shared file in torrents/, listing who has what
- * Peers ask tracker : "who has this file?" and then download from each other
  * tracker.c - multi-threaded tracker server for the P2P file sharing project
  *
- * Config file "sconfig":   line 1 = port number, line 2 = shared directory
- * Commands handled :
+ * Concept: Matchmaker for peers. It never touches the shared files themselves; it keeps
+ * one small .track file per shared file in torrents/, listing who has what.
+ * Peers ask the tracker "who has this file?" and then download from each other.
+ *
+ * Config file "sconfig": line 1 = port number, line 2 = shared directory
+ * Commands handled:
  *   <REQ LIST>
  *   <GET filename.track>
  *   <createtracker filename filesize description md5 ip-address port-number>
@@ -95,7 +97,6 @@ static int all_digits(const char *s)
  * and port are the LAST THREE tokens; whatever lies between is the description.
  */
 
-
 static void handle_createtracker(int fd, char *args, const char *client)
 {
     char *tok[64];
@@ -105,9 +106,17 @@ static void handle_createtracker(int fd, char *args, const char *client)
     const char *fname = tok[0], *size_s = tok[1];
     const char *md5 = tok[n - 3], *ip = tok[n - 2], *port_s = tok[n - 1];
     char desc[512] = "";
+
     for (int i = 2; i < n - 3; i++) {
-        strncat(desc, tok[i], sizeof desc - strlen(desc) - 2);
-        if (i < n - 4) strncat(desc, " ", sizeof desc - strlen(desc) - 1);
+        size_t room = sizeof desc - strlen(desc) - 1;
+        if (room == 0) 
+            break;
+        strncat(desc, tok[i], room);
+        if (i < n - 4) {
+            room = sizeof desc - strlen(desc) - 1;
+            if (room > 0) 
+                 strncat(desc, " ", room);
+        }
     }
 
     if (!safe_name(fname) || !all_digits(size_s) || !valid_md5(md5) ||
@@ -174,7 +183,6 @@ static void handle_createtracker(int fd, char *args, const char *client)
  *
  * Returns 0 on success, nonzero on any I/O error.
  */
-
 
 /* Add/refresh peer ip:port in tracker file and drop dead peers. */
 static int update_track(const char *path, const char *ip, int port,
@@ -273,7 +281,6 @@ static void handle_updatetracker(int fd, char *args, const char *client)
  * client : the connecting client's IP, used only for the log message
  */
 
-
 static void handle_list(int fd, const char *client)
 {
     char *body = NULL;
@@ -333,7 +340,6 @@ static void handle_list(int fd, const char *client)
  *          in ".track"
  * client : the connecting client's IP, used only for log messages
  */
-
 
 static void handle_get(int fd, const char *name, const char *client)
 {
