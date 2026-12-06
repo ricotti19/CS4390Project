@@ -1,5 +1,5 @@
 /*
- * peer.c - peer program for the P2P file sharing project
+ * peer.c - peer program
  *
  * Threads:
  *   - main thread     : interactive prompt (manual commands for testing/demo)
@@ -24,6 +24,7 @@
  *   reply   : <GET ok N>\n  followed by N raw bytes
  *             <GET invalid>\n  if chunk_size > 1024 or request is bad
  */
+
 #define _GNU_SOURCE
 #include "common.h"
 #include <pthread.h>
