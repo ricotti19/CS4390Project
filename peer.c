@@ -389,11 +389,9 @@ static void *serve_conn(void *arg)
         if (write_full(c->fd, out, (size_t)hl + (size_t)size) < 0)
             break;
         if (chunks++ == 0 || strcmp(last_file, tok[1]) != 0) {
-            plog("\n[server] file %s requested by %s\n", tok[1], c->ip);
             snprintf(last_file, sizeof last_file, "%s", tok[1]);
         }
     }
-    if (chunks > 0) plog("[server] served %d chunk(s) to %s\n", chunks, c->ip);
     close(c->fd);
     free(c);
     return NULL;
@@ -452,10 +450,6 @@ static void send_updates(void)
         char msg[MAX_LINE], rep[MAX_LINE];
         snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d",
                  de->d_name, (long long)st.st_size, my_ip, my_port);
-        if (tracker_cmd(msg, rep, sizeof rep) == 0)
-            plog("[updater] %s -> %s\n", msg, rep);
-        else
-            plog("[updater] cannot reach tracker for %s\n", de->d_name);
     }
     closedir(d);
 }
@@ -672,11 +666,10 @@ static void *dl_worker(void *arg)
             if (fetch_chunk(fds[i], t->name, off, len, buf) == 0 &&
                 pwrite(d->outfd, buf, (size_t)len, (off_t)off) == len) {
                 ok = 1;
-                if (!announced[i]) {
-                    announced[i] = 1;
-                    plog("[download] %s: thread %d is fetching from %s:%d\n",
-                           t->name, w->id, p->ip, p->port);
-                }
+                pthread_mutex_lock(&log_mu);
+                printf("%s downloading %lld to %lld bytes of %s from %s %d\n",
+                       peer_name, off, off + len, t->name, p->ip, p->port);
+                pthread_mutex_unlock(&log_mu);
             } else {
                 close(fds[i]);
                 fds[i] = -1;
@@ -695,10 +688,6 @@ static void *dl_worker(void *arg)
             advance_prefix(d);
             pthread_cond_signal(&d->cv);
             int pct = (int)(d->done * 100 / d->nsegs);
-            if (pct / 10 > d->lastpct / 10) {
-                d->lastpct = pct;
-                plog("[download] %s: %d%% (thread %d)\n", t->name, pct, w->id);
-            }
         }
         pthread_mutex_unlock(&d->mu);
         if (!ok) break;
@@ -749,8 +738,7 @@ static void *report_thread(void *arg)
             warned = 0;
             int pct = (int)(upto * 100 / t->size);
             if (VERBOSE_UPDATES || pct / 10 > printed_pct / 10) {
-                printed_pct = pct;
-                plog("[update] %s: tracker told we hold bytes 0-%lld (%d%%)\n", t->name, upto, pct);
+                ;
             }
         } else if (rc == 0 && strstr(rep, "ferr")) {
             plog("[update] tracker has no %s.track any more; stopping progress updates\n", t->name);
@@ -1005,7 +993,7 @@ static void cmd_share(char **tok, int n)
     char msg[MAX_LINE], rep[MAX_LINE];
     snprintf(msg, sizeof msg, "createtracker %s %lld %s %s %s %d",
              tok[1], (long long)st.st_size, desc, md5, my_ip, my_port);
-    plog("sending: <%s>\n", msg);
+    plog("%s\n", msg);
     if (tracker_cmd(msg, rep, sizeof rep) == 0) plog("tracker: %s\n", rep);
     else plog("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
 }
@@ -1022,33 +1010,57 @@ static void help(void)
          "  help | quit");
 }
 
+static void on_term(int sig)
+{
+    (void)sig;
+    char b[96];
+    int n = snprintf(b, sizeof b, "%s terminated\n", peer_name);
+    if (n > 0) write(STDOUT_FILENO, b, (size_t)n);
+    _exit(0);
+}
 
-
-int main(void)
+int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGTERM, on_term);
+    signal(SIGINT, on_term);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     if (load_configs() != 0) return 1;
     mkdir(shared_dir, 0755);
     mkdir(CACHE_DIR, 0755);
     detect_my_ip();
-    resume_incomplete_downloads();
+
     pthread_t ts, tu;
     pthread_create(&ts, NULL, server_thread, NULL);
     pthread_create(&tu, NULL, updater_thread, NULL);
     pthread_detach(ts);
     pthread_detach(tu);
+    usleep(200000);                       /* let the server socket bind */
 
+    /* ---- auto mode: ./peer share FILE [desc]   |   ./peer fetch FILE... ---- */
+    if (argc >= 3 && !strcmp(argv[1], "share")) {
+        cmd_share(argv + 1, argc - 1);
+        for (;;) pause();                 /* keep serving until killed */
+    }
+    if (argc >= 3 && !strcmp(argv[1], "fetch")) {
+        plog("LIST\n");
+        cmd_list();
+        for (int i = 2; i < argc; i++) cmd_get(argv[i]);
+        for (;;) pause();                 /* stay up as a seed */
+    }
+
+    /* ---- interactive mode (manual testing) ---- */
+    resume_incomplete_downloads();
     plog("%s:%d | tracker %s:%d | shared folder '%s' | update every %ds\n",
-           my_ip, my_port, tracker_ip, tracker_port, shared_dir, update_interval);
+         my_ip, my_port, tracker_ip, tracker_port, shared_dir, update_interval);
     help();
 
     char line[MAX_LINE];
     for (;;) {
         printf("peer> ");
         fflush(stdout);
-        if (!fgets(line, sizeof line, stdin)) { sleep(1); break; }   /* EOF */
+        if (!fgets(line, sizeof line, stdin)) { sleep(1); break; }
         strip_brackets(line);
         if (!line[0]) continue;
 
@@ -1057,7 +1069,7 @@ int main(void)
         char *tok[64];
         int n = split_ws(copy, tok, 64);
         if (n == 0) continue;
-        
+
         if (!strcasecmp(tok[0], "quit") || !strcasecmp(tok[0], "exit")) break;
         else if (!strcasecmp(tok[0], "help")) help();
         else if (!strcasecmp(line, "REQ LIST") || !strcasecmp(line, "list")) cmd_list();
