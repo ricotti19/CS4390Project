@@ -777,6 +777,7 @@ static int download_file(const char *trackpath)
     static track_t t;
     char part[600], final_path[600], md5[40] = "", msg[MAX_LINE], rep[MAX_LINE];
     char check_buf[CHUNK_SIZE];
+    static const char zeros[CHUNK_SIZE];   /* all zero bytes */
     pthread_t th[DL_THREADS], rep_th;
     wk_t wk[DL_THREADS];
     int created = 0, rep_started = 0, result = -1;
@@ -814,8 +815,9 @@ static int download_file(const char *trackpath)
         long long off = s * CHUNK_SIZE;
         int len = (t.size - off < CHUNK_SIZE) ? (int)(t.size - off) : CHUNK_SIZE;
         if (pread(fd, check_buf, (size_t)len, (off_t)off) != len) continue;
-        for (int k = 0; k < len; k++) {
-            if (check_buf[k] != 0) { d.have[s] = 1; d.done++; break; }
+        if (memcmp(check_buf, zeros, (size_t)len) != 0) { //compares the first n bytes of two memory blocks
+            d.have[s] = 1;
+            d.done++;
         }
     }
     advance_prefix(&d);
