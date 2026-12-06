@@ -5,17 +5,23 @@ set -e
 
 cd "$(dirname "$0")"
 
-mkdir -p peer1/shared
+mkdir -p peer2/shared
 
-FILE="peer1/shared/large_test_1500.bin"
+FILE="peer2/shared/large.bin"
 
-# Generate the 1.5 GiB test file if it does not exist.
+# Generate the 200 MB test file if it does not exist.
+
 if [ ! -f "$FILE" ]; then
-    dd if=/dev/urandom of="$FILE" bs=1M count=1536
+    dd if=/dev/urandom of="$FILE" bs=1048576 count=200
 else
     echo "Test file already exists."
 fi
 
-# Verify the file size and checksum.
-stat -c '%n %s bytes' "$FILE"
-md5sum "$FILE"
+# Verify the file size and checksum (cross-platform Linux/macOS).
+if [[ "$OSTYPE" == "darwin"* ]]; then
+    stat -f '%N %z bytes' "$FILE"
+    md5 "$FILE"
+else
+    stat -c '%n %s bytes' "$FILE"
+    md5sum "$FILE"
+fi
