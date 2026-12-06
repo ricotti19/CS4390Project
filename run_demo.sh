@@ -11,6 +11,7 @@ LARGE=large.bin
 LOGDIR=logs
 
 cd "$(dirname "$0")"
+rm -f peer{3..13}/shared/* peer{3..13}/cache/*
 mkdir -p "$LOGDIR"
 rm -f "$LOGDIR"/*.log
 
