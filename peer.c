@@ -1,5 +1,5 @@
 /*
- * peer.c - peer program
+ * peer.c - peer program for the P2P file sharing project
  *
  * Threads:
  *   - main thread     : interactive prompt (manual commands for testing/demo)
@@ -131,6 +131,10 @@ static int load_configs(void)
         if (peer_name[0] >= 'a' && peer_name[0] <= 'z') 
             peer_name[0] -= 32;
     }
+    
+    char dl[1][256];
+    if (read_cfg("serveDelay.cfg", dl, 1) == 1)
+        serve_delay_us = atoi(dl[0]);
     return 0;
 }
 
@@ -1084,8 +1088,6 @@ int main(int argc, char **argv)
             else plog("Cannot reach tracker %s:%d\n", tracker_ip, tracker_port);
         } else plog("Unknown command. Type 'help'.\n");
     }
-    char dl[1][256];
-    if (read_cfg("serveDelay.cfg", dl, 1) == 1)
-        serve_delay_us = atoi(dl[0]);
+    
     return 0;
 }
