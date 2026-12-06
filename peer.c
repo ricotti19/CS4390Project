@@ -255,6 +255,8 @@ typedef struct {
     long long prefix;//bytes [0, prefix) are on disk, no gaps
     long long last_sent;// prefix the tracker last acknowledged
     int failed, lastpct, finished;
+    int gen;                 /* bumped when the peer list is reloaded */
+    const char *trackpath;   /* cached .track path, used for refreshes */
 } dl_t;
 
 /* Downloads that are currently running; the peer server looks here when the
@@ -454,9 +456,10 @@ static void send_updates(void)
         struct stat st;
         if (stat(path, &st) < 0 || !S_ISREG(st.st_mode)) continue;
 
-        char msg[MAX_LINE];
+        char msg[MAX_LINE], rep[MAX_LINE];
         snprintf(msg, sizeof msg, "updatetracker %s 0 %lld %s %d",
-        de->d_name, (long long)st.st_size, my_ip, my_port);
+                 de->d_name, (long long)st.st_size, my_ip, my_port);
+        tracker_cmd(msg, rep, sizeof rep);
     }
     closedir(d);
 }
@@ -619,21 +622,64 @@ static int fetch_chunk(int fd, const char *name, long long off, int len, char *b
 
 typedef struct { dl_t *d; int id; } wk_t;
 
-/* Each worker repeatedly claims the next segment it still needs (sequential
- * selection). Of the peers that hold that segment (newest timestamp first),
- * worker k asks the k-th one, so the workers pull from different peers; if
- * that peer is dead or fails, it falls back to the others newest-first. */
+
+#define RETRY_ROUNDS  30
+#define RETRY_WAIT_S  2
+
+/* Re-fetch the tracker file and reload the peer list. Caller holds d->mu. */
+static int refresh_peers(dl_t *d)
+{
+    track_t *t = d->t;
+    char msg[400], line[MAX_LINE], tmp[700], want[64] = "", have[40] = "";
+    snprintf(msg, sizeof msg, "GET %s.track", t->name);
+    int fd = tracker_open(msg);
+    if (fd < 0) return -1;
+    if (read_line(fd, line, sizeof line) < 0 || strcmp(line, "<REP GET BEGIN>") != 0) {
+        close(fd);
+        return -1;
+    }
+    snprintf(tmp, sizeof tmp, "%s.refresh", d->trackpath);
+    FILE *f = fopen(tmp, "w");
+    if (!f) { close(fd); return -1; }
+    int got_end = 0;
+    while (read_line(fd, line, sizeof line) >= 0) {
+        if (!strncmp(line, "<REP GET END", 12)) {
+            sscanf(line, "<REP GET END %63[^>]>", want);
+            got_end = 1;
+            break;
+        }
+        fprintf(f, "%s\n", line);
+    }
+    fclose(f);
+    close(fd);
+
+    int rc = -1;
+    track_t *nt = malloc(sizeof *nt);
+    if (nt && got_end && md5_file(tmp, have) == 0 && !strcasecmp(have, want) &&
+        parse_track(tmp, nt) == 0 && nt->size == t->size && !strcasecmp(nt->md5, t->md5)) {
+        qsort(nt->peers, (size_t)nt->n, sizeof(peer_t), cmp_newest_first);
+        memcpy(t->peers, nt->peers, sizeof t->peers);
+        t->n = nt->n;
+        d->gen++;
+        rc = 0;
+    }
+    free(nt);
+    remove(tmp);
+    return rc;
+}
+
 static void *dl_worker(void *arg)
 {
     wk_t *w = arg;
     dl_t *d = w->d;
     track_t *t = d->t;
-    int fds[MAX_PEERS], dead[MAX_PEERS], announced[MAX_PEERS];
+    int fds[MAX_PEERS], dead[MAX_PEERS];
+    peer_t lp[MAX_PEERS];
+    int ln = 0, mygen = -1;
     char buf[CHUNK_SIZE];
-    for (int i = 0; i < MAX_PEERS; i++) { fds[i] = -1; dead[i] = 0; announced[i] = 0; }
+    for (int i = 0; i < MAX_PEERS; i++) { fds[i] = -1; dead[i] = 0; }
 
     for (;;) {
-        //claim the next segment that is not already on disk (resume)
         pthread_mutex_lock(&d->mu);
         while (d->next < d->nsegs && d->have[d->next]) d->next++;
         if (d->failed || d->next >= d->nsegs) { pthread_mutex_unlock(&d->mu); break; }
@@ -642,46 +688,51 @@ static void *dl_worker(void *arg)
 
         long long off = seg * CHUNK_SIZE;
         int len = (t->size - off < CHUNK_SIZE) ? (int)(t->size - off) : CHUNK_SIZE;
-
-        // peers (t->peers is sorted newest first) that can give us this segment
-        int cand[MAX_PEERS], nc = 0;
-        for (int i = 0; i < t->n; i++) {
-            peer_t *p = &t->peers[i];
-            if (dead[i] || is_self(p)) continue;
-            //peer lacks segment
-            if (p->start > off || p->end < off + len) continue; 
-            cand[nc++] = i;
-        }
-
         int ok = 0;
-        int first = nc ? (w->id - 1) % nc : 0;//this thread's own peer
 
-        // k == -1: preferred, then newest first
-        for (int k = -1; k < nc && !ok; k++) {
-            if (k == first) continue;
-            int i = cand[k < 0 ? first : k];
-            peer_t *p = &t->peers[i];
-            if (fds[i] < 0) {
-                fds[i] = connect_to(p->ip, p->port);
-                // stale tracker entry: skip this peer 
-                if (fds[i] < 0) {
-                    dead[i] = 1;
-                    plog("[download] cannot connect to %s:%d, trying other peers\n", p->ip, p->port);
-                    continue;
+        for (int attempt = 0; attempt < RETRY_ROUNDS && !ok; attempt++) {
+            pthread_mutex_lock(&d->mu);
+            if (attempt > 0 && d->gen == mygen) refresh_peers(d);
+            if (mygen != d->gen) {
+                memcpy(lp, t->peers, sizeof(peer_t) * (size_t)t->n);
+                ln = t->n;
+                mygen = d->gen;
+                for (int i = 0; i < MAX_PEERS; i++) {
+                    if (fds[i] >= 0) { close(fds[i]); fds[i] = -1; }
+                    dead[i] = 0;
                 }
             }
-            if (fetch_chunk(fds[i], t->name, off, len, buf) == 0 &&
-                pwrite(d->outfd, buf, (size_t)len, (off_t)off) == len) {
-                ok = 1;
-                pthread_mutex_lock(&log_mu);
-                printf("%s downloading %lld to %lld bytes of %s from %s %d\n",
-                       peer_name, off, off + len, t->name, p->ip, p->port);
-                pthread_mutex_unlock(&log_mu);
-            } else {
-                close(fds[i]);
-                fds[i] = -1;
-                dead[i] = 1;
+            pthread_mutex_unlock(&d->mu);
+
+            int cand[MAX_PEERS], nc = 0;
+            for (int i = 0; i < ln; i++) {
+                if (dead[i] || is_self(&lp[i])) continue;
+                if (lp[i].start > off || lp[i].end < off + len) continue;
+                cand[nc++] = i;
             }
+            int first = nc ? (w->id - 1) % nc : 0;
+            for (int k = -1; nc > 0 && k < nc && !ok; k++) {
+                if (k == first) continue;
+                int i = cand[k < 0 ? first : k];
+                peer_t *p = &lp[i];
+                if (fds[i] < 0) {
+                    fds[i] = connect_to(p->ip, p->port);
+                    if (fds[i] < 0) { dead[i] = 1; continue; }
+                }
+                if (fetch_chunk(fds[i], t->name, off, len, buf) == 0 &&
+                    pwrite(d->outfd, buf, (size_t)len, (off_t)off) == len) {
+                    ok = 1;
+                    pthread_mutex_lock(&log_mu);
+                    printf("%s downloading %lld to %lld bytes of %s from %s %d\n",
+                           peer_name, off, off + len, t->name, p->ip, p->port);
+                    pthread_mutex_unlock(&log_mu);
+                } else {
+                    close(fds[i]);
+                    fds[i] = -1;
+                    dead[i] = 1;
+                }
+            }
+            if (!ok && attempt + 1 < RETRY_ROUNDS) sleep(RETRY_WAIT_S);
         }
 
         pthread_mutex_lock(&d->mu);
@@ -689,9 +740,8 @@ static void *dl_worker(void *arg)
             d->failed = 1;
             plog("[download] segment %lld unavailable from any peer\n", seg);
         } else {
-            //the data is on disk - from now on we can serve it and report it
             d->have[seg] = 1;
-            d->done++; 
+            d->done++;
             advance_prefix(d);
             pthread_cond_signal(&d->cv);
         }
@@ -795,6 +845,7 @@ static int download_file(const char *trackpath)
     }
 
     memset(&d, 0, sizeof d);
+    d.trackpath = trackpath;
     d.t = &t;
     d.outfd = fd;
     d.nsegs = (t.size + CHUNK_SIZE - 1) / CHUNK_SIZE;
