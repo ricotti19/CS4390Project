@@ -6,18 +6,68 @@ Only external dependency: the system `md5sum` tool (`md5 -q` on macOS). Needs gc
     ./setup.sh <TRACKER_IP>     # run on BOTH machines (use 127.0.0.1 for a one-machine test)
     make -f makefile            # builds ./tracker and peer1/peer peer2/peer peer3/peer
 
-## Run (two-machine demo)
-Machine A (tracker + seed peer1):
 
-    ./tracker                    # terminal 1
-    cd peer1 && ./peer           # terminal 2
+## Run (Final 13-Peer Two-Machine Demo)
 
-Machine B (downloader):
+Connect both computers to the same network.
 
-    cd peer2 && ./peer
+### Machine A (Tracker Server)
 
-Make sure Machine A's firewall allows ports 3490 (tracker) and 4001 (peer1), and that
-`clientThreadConfig.cfg` on machine B has machine A's IP (find it with `hostname -I`).
+    bash setup.sh <TRACKER_IP>
+    make -f makefile
+    rm -f torrents/*.track
+    ./tracker
+
+### Machine B (All 13 Peers)
+
+Use Machine A's actual IP address as TRACKER_IP.
+
+    bash setup.sh <TRACKER_IP>
+    make -f makefile
+    bash generate_test_file.sh
+
+Verify that Peer 1 shares only small.bin and Peer 2
+shares only large.bin.
+
+Start the automated demonstration:
+
+    bash run_demo.sh
+
+### Demo Timeline
+
+- 0 seconds: Start Peers 1 and 2.
+- 30 seconds: Start Peers 3-8.
+- 90 seconds: Start Peers 9-13.
+- Terminate Peers 1 and 2 after a large-file download
+  completes in the first downloading group and the
+  five-second delay passes.
+- Remaining peers continue downloading from each other.
+
+### Monitor Download Activity
+
+    tail -f logs/peer13.log
+
+### Verify Downloaded Files
+
+    for i in {3..13}; do
+        ls -lh peer$i/shared/
+    done
+
+### Verify MD5 Checksums
+
+    md5sum peer2/shared/large.bin peer13/shared/large.bin
+
+Both MD5 checksums must match.
+
+Machine A uses tracker port 3490.
+Machine B uses peer ports 4001-4013.
+Ensure the required TCP connections are permitted.
+Replace TRACKER_IP with Machine A's actual reachable IP.
+Use 127.0.0.1 only for local testing.
+
+The two-computer setup and minimum 80-second download
+duration still require validation.
+
 
 ## Peer prompt commands
 | Command | What it does |
@@ -129,3 +179,41 @@ The script preserves the existing test file if it is already present and display
 • .c files: The C source code that must be compiled into machine code before execution
 
 • .bin files: Non-readable compiled binary data / machine code executed directly by hardware/installers
+
+
+
+## Final Demo Testing (13 Peers)
+
+### Test Environment
+
+- Test date: December 7, 2026
+- Operating system: Ubuntu WSL2
+- Network: Localhost (127.0.0.1)
+- Total peers: 13
+- Small file: small.bin (1 MiB)
+- Large file: large.bin (200 MiB)
+
+### Test Results
+
+- Tracker and all 13 peer executables compiled successfully.
+- Peers 1 and 2 registered their files successfully.
+- Peers 3–8 started at 30 seconds.
+- Peers 9–13 started at 90 seconds.
+- Peers 1 and 2 terminated successfully.
+- All 11 downloading peers received both files.
+- All 22 downloaded files passed byte-by-byte verification.
+- Peer 13 downloaded segments from Peers 3, 4, and 5.
+
+### MD5 Verification
+
+The original large file from Peer 2 and the downloaded
+large file from Peer 13 produced matching MD5 checksums:
+
+`3278bf825caa374a94f8ee4dc251c5e7`
+
+### Remaining Testing
+
+- Verify the minimum 80-second download requirement.
+- Verify transfer timing after seed termination.
+- Rehearse the final demo using two physical computers.
+- Verify the complete demonstration fits within five minutes.
