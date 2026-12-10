@@ -73,4 +73,3 @@ A multi-threaded peer-to-peer (P2P) file-sharing system written in C using POSIX
 - Linux Manual Pages (`pthreads`, `md5sum`): https://man7.org/linux/man-pages/ and https://man7.org/linux/man-pages/man1/md5sum.1.html
 - GNU GCC Documentation: https://gcc.gnu.org/onlinedocs/
 - Standard C headers (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<limits.h>`, `<time.h>`, `<stdarg.h>`, `<stdint.h>`, `<signal.h>`), POSIX headers (`<sys/socket.h>`, `<netinet/in.h>`, `<netinet/tcp.h>`, `<arpa/inet.h>`, `<pthread.h>`, `<unistd.h>`, `<fcntl.h>`, `<dirent.h>`, `<sys/stat.h>`, `<sys/types.h>`, `<sys/select.h>`, `<sys/time.h>`, `<strings.h>`), build/script tools (`gcc`, `make`, `bash`), and diagnostic utilities (`nc`, `ping`, `lsof`, `stat`, `dd`, `grep`, `pkill`, `caffeinate`, `md5sum` / `md5`).
-```[cite: 5, 6, 7, 8, 9]
