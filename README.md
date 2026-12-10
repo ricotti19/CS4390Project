@@ -1,219 +1,76 @@
 # CS 4390 P2P File Sharing Project
-Files: `tracker.c` (tracker server), `peer.c` (peer), `common.h` (shared helpers), `makefile`, `setup.sh`.
-Only external dependency: the system `md5sum` tool (`md5 -q` on macOS). Needs gcc + pthreads (Linux).
 
-## Build and set up
-    ./setup.sh <TRACKER_IP>     # run on BOTH machines (use 127.0.0.1 for a one-machine test)
-    make -f makefile            # builds ./tracker and peer1/peer peer2/peer peer3/peer
+A multi-threaded peer-to-peer (P2P) file-sharing system written in C using POSIX sockets and `pthreads`, with a centralized tracker server (`tracker.c`), peer client/server nodes (`peer.c`), shared helpers (`common.h`), build automation (`makefile`), and setup/demo scripts (`setup.sh`, `generate_test_file.sh`, `run_demo.sh`).
 
+## Group Members & Roles (Sorted by Last Name)
 
-## Run (Final 13-Peer Two-Machine Demo)
+- **Desai, Suha:** Operated Machine B and captured the slide 4 screenshot; overhauled the P2P download engine in `peer.c` so peers can upload pieces concurrently while downloading, refresh tracker state without blocking, select peers across threads, and resume crashed downloads; validated cross-laptop compatibility and contributed to the report.
+- **Gudipati, Sanvi:** Hardened `tracker.c`, removed hardcoded defaults in favor of a 3-line `sconfig` format (port, shared directory, and configurable dead-peer timeout), added line-specific config validation and strict input/file/socket/thread error handling, refactored comments/report sections and edge cases, ran testing, operated a backup laptop for the live demo, and contributed to the report.
+- **Haider, Khadija:** Reviewed project progress, created the test file generator script for large `.bin` transfers, verified transfer results, updated the README with progress and 13-peer test details, and contributed to the report.
+- **Komaragiri, Laxmi (Akshaya):** Implemented `peer.c` download logic, crash recovery on startup (scanning cache and shared directories for incomplete files to fetch only missing byte ranges), and periodic tracker refreshes scoped to incomplete files; fixed bugs/edge cases in `setup.sh`, `tracker.c`, and `download_file`/typos; refactored comments/report sections, ran testing, operated a backup laptop for the live demo, and contributed to the report.
+- **Shenoj, Shriya:** Operated Machine A (primary live demo machine), drafted the report, captured the remaining screenshots, integrated repository PRs, fixed bugs/edge cases and optimized `peer.c`, built `run_demo.sh` for the 13-peer demo timeline, refactored `setup.sh` and `makefile` for all 13 peer binaries, adjusted test file generation for Peer 2, verified download completion, and contributed to the report.
 
-Connect both computers to the same network.
+## Repository & Project Links
 
-### Machine A (Tracker Server)
+- **GitHub Repository:** https://github.com/ricotti19/CS4390Project
+- **Midterm Slideshow:** https://docs.google.com/presentation/d/14lijPkG2j0uwb2Ss7abz18dsaPyjHJsIE1dhwh0uHaM/edit?slide=id.h56807e703f178508_0_78#slide=id.h56807e703f178508_0_78
 
-    bash setup.sh <TRACKER_IP>
-    make -f makefile
-    rm -f torrents/*.track
-    ./tracker
-
-### Machine B (All 13 Peers)
-
-Use Machine A's actual IP address as TRACKER_IP.
-
-    bash setup.sh <TRACKER_IP>
-    make -f makefile
-    bash generate_test_file.sh
-
-Verify that Peer 1 shares only small.bin and Peer 2
-shares only large.bin.
-
-Start the automated demonstration:
-
-    bash run_demo.sh
-
-### Demo Timeline
-
-- 0 seconds: Start Peers 1 and 2.
-- 30 seconds: Start Peers 3-8.
-- 90 seconds: Start Peers 9-13.
-- Terminate Peers 1 and 2 after a large-file download
-  completes in the first downloading group and the
-  five-second delay passes.
-- Remaining peers continue downloading from each other.
-
-### Monitor Download Activity
-
-    tail -f logs/peer13.log
-
-### Verify Downloaded Files
-
-    for i in {3..13}; do
-        ls -lh peer$i/shared/
-    done
-
-### Verify MD5 Checksums
-
-    md5sum peer2/shared/large.bin peer13/shared/large.bin
-
-Both MD5 checksums must match.
-
-Machine A uses tracker port 3490.
-Machine B uses peer ports 4001-4013.
-Ensure the required TCP connections are permitted.
-Replace TRACKER_IP with Machine A's actual reachable IP.
-Use 127.0.0.1 only for local testing.
-
-The two-computer setup and minimum 80-second download
-duration still require validation.
-
-
-## Peer prompt commands
-| Command | What it does |
-|---|---|
-| `share data.bin my description` | computes size/MD5/IP, sends `<createtracker ...>` |
-| `createtracker filename filesize description md5 ip port` | raw protocol message |
-| `updatetracker filename start end ip port` | raw protocol message |
-| `REQ LIST` (or `list`) | `<REP LIST X>` file list from tracker |
-| `GET data.bin.track` | fetches tracker file, verifies MD5, caches it, auto-downloads the file in 1024-byte chunks with 3 threads |
-| `update` | sends updatetracker for every file in the shared folder now |
-
-## Config files
-* `sconfig` (tracker): port, shared dir (`torrents`)
-* `clientThreadConfig.cfg`: tracker port, tracker IP, update interval (seconds, default 900 = 15 min)
-* `serverThreadConfig.cfg`: peer listening port, shared folder
-
-## Design notes / assumptions
-* Tracker: one detached thread per connection, one request per connection, mutex around `.track` files.
-* Peer-to-peer chunk protocol (spec leaves it open): `<GET name start size>` -> `<GET ok N>` + N bytes, or `<GET invalid>` if size > 1024.
-* Downloader: segments claimed sequentially, peer with newest timestamp chosen, stale/dead peers skipped.
-* Incomplete downloads are kept as `shared/<file>.part`. (Resume-on-restart is still TODO.)
-
-## Project Architecture and Code Design
+## Project Architecture & Code Design
 
 ### Tracker Server (`tracker.c`)
-The tracker is responsible for maintaining information about files available in the peer-to-peer network. It handles incoming TCP connections using separate threads, processes file registration and update requests, and provides information about available files and peers.
+- **Config & Startup:** `config_file()` reads and validates config values; `load_config()` loads the server port, shared `.track` directory, and dead-peer timeout from `sconfig`; `main()` ignores `SIGPIPE`, initializes `shared_dir`, sets up the TCP listener (`socket`, `SO_REUSEADDR`, `bind`, `listen`), and accepts connections into detached per-connection worker threads.
+- **Validation & Reply Helpers:** `reply()` formats/sends responses and checks send completion; `valid_md5()` checks for a 32-character hex digest; `valid_Ip()` validates IPv4 strings with `inet_pton(AF_INET, ...)`; `valid_port()` parses and bounds-checks ports (`1..65535`).
+- **Track & Command Handlers:** `Update_track()` atomically rewrites `<path>` via `<path>.tmp` and `rename()` while refreshing peer byte ranges/timestamps and pruning expired peers; `Handle_createtracker()` registers complete shared files; `Handle_updatetracker()` updates active peer ranges/timestamps; `Handle_list()` scans `*.track` files in `shared_dir`; `Handle_get()` validates `.track` names, reads/hashes under `file_lock`, releases the lock before sending over the socket, and streams the `.track` payload with MD5 footer.
 
 ### Peer Application (`peer.c`)
-Each peer acts as both a client and a server. As a client, it contacts the tracker, requests file information, and downloads file segments from other peers. As a server, it responds to requests from other peers by providing available file data.
+- **Initialization & Crash Resume:** Reads peer configuration (`clientThreadConfig.cfg`, `serverThreadConfig.cfg`, and delay/thread settings), starts the peer server listener and periodic tracker updater, checks local tracker cache and shared/`.part` files on startup, and resumes missing byte ranges.
+- **Tracker Interaction:** Sends `createtracker` when seeding complete files, `REQ LIST` to discover available `.track` files, `GET <file>.track` to fetch and MD5-verify tracker metadata before caching, and `updatetracker` periodically (and upon completing segments) with current byte ranges and timestamps.
+- **Concurrent Chunk Transfer & Serving:** Spawns downloader threads (default 3 threads) to claim sequential/mutually exclusive segments in chunks up to 1024 bytes, preferring peers with the newest timestamps and re-fetching `.track` / retrying if peers become unavailable; writes segments to `shared/<file>.part`, runs final MD5 verification before renaming to `shared/<file>`, and serves finished segments from a peer server thread.
 
-### File Download Process
-The downloader retrieves file information from the tracker and downloads the file using multiple threads. Files are transferred in chunks of up to 1024 bytes. The current design uses peer timestamps to help select download sources.
+### Configuration Files
+- `sconfig` (tracker): 3 required lines — port number (`1..65535`), shared directory for `.track` files (e.g., `torrents`), and dead-peer timeout in seconds (e.g., `1800`).
+- `clientThreadConfig.cfg`: tracker port, tracker IP address, and update interval in seconds (e.g., `900`).
+- `serverThreadConfig.cfg`: peer listening port (e.g., `4001`–`4013`) and shared directory path.
 
-### Configuration
-The system uses configuration files for network settings, including tracker addresses, listening ports, shared directories, and update intervals. This allows the application to be configured for different machines without changing its source code.
+## Protocol & Peer Commands
 
+| Command / Message | Behavior |
+|---|---|
+| `share <file> <description>` | Computes file size, MD5, and local IP/port, then sends `<createtracker ...>` to the tracker |
+| `createtracker <filename> <filesize> <description> <md5> <ip> <port>` | Registers a new `.track` entry with the tracker |
+| `updatetracker <filename> <start_bytes> <end_bytes> <ip> <port>` | Adds/refreshes peer byte range and timestamp in `<filename>.track` and prunes dead peers |
+| `REQ LIST` | Requests available `.track` files (`<REP LIST X>`, indexed entries, `<REP END LIST>`) |
+| `GET <filename.track>` | Retrieves `.track` file (`<REP BEGIN GET>`, content, `<REP END FileMD5 GET>`), verifies MD5, caches it, and starts concurrent 1024-byte chunk downloads |
+| Peer chunk transfer (`GET <name> <start> <size>`) | Transfers up to 1024 bytes (`<GET ok N>` + `N` bytes, or `<GET invalid>` if `size > 1024`) |
 
-## Large File Download Testing
+## Build, Installation & Running Guide
 
-### Objective
+### 1. Build & Generate Test Files
+- **Compiler flags:** Built with `gcc -Wall -Wextra -O2 -pthread` via `makefile`.
+- **Dependencies:** C standard library, POSIX sockets/`pthreads`, `make`, `bash`, and `md5sum` (Linux) or `md5 -q` (macOS).
+- Run `make -f makefile` to build `./tracker` and peer binaries across `peer1`–`peer13`.
+- Run `./generate_test_file.sh` (or generate `small.bin` / `large.bin` in `peer1/shared` and `peer2/shared`) before running the demo.
 
-Test the peer-to-peer file-sharing system using a large file that requires at least 80 seconds (1 minute and 20 seconds) to download.
+### 2. Two-Machine Demo Workflow (Tracker & 13 Peers)
+1. **Check network & IP addresses:** On the tracker machine (e.g., `10.84.196.132`), run `ipconfig getifaddr en0` (macOS) to get the reachable IP on the shared network/hotspot.
+2. **Configure & start the tracker:** Verify the 3-line `sconfig`, clear stale track files with `rm -f torrents/*.track`, and start `./tracker` (listening on port `3490`).
+3. **Prepare & start peers:** On the peer machine (e.g., `10.84.196.163`), verify peer configs and shared test files (`small.bin` on Peer 1, `large.bin` on Peer 2), stop stray peer processes (`pkill peer`), clear old logs (`rm -rf logs`), and optionally check TCP connectivity with `nc -vz <TRACKER_IP> 3490` before starting.
+4. **Run the automated 13-peer timeline (`./run_demo.sh`):**
+   - `t = 0s`: Start Peers 1 and 2 (`createtracker` for `small.bin` and `large.bin`).
+   - `t = 30s`: Start Peers 3–8 (`LIST`, `GET`, and chunk downloads).
+   - `t = 90s`: Start Peers 9–13, then terminate Peers 1 and 2 after a large-file download completes in the first downloading group plus the 5-second delay while Peers 3–13 continue exchanging segments.
+5. **Verify completion & integrity:** Monitor `logs/peer5.log` or `logs/peer13.log`, confirm downloaded files in `peer{3..13}/shared/`, check `grep -c "download complete" logs/peer{3..13}.log`, confirm `grep -rn "unavailable\|incomplete" logs/*.log` finds no errors, and verify matching MD5 checksums across source and downloaded files.
 
-### Test File Generation
+## Verification & Testing Summary
 
-The original test file was generated using the following command from the project root:
+- **13-Peer Localhost Test (Dec 7, 2026):** Compiled tracker and all 13 peer binaries; Peers 1–2 registered files, Peers 3–8 started at `30s`, Peers 9–13 started at `90s`, Peers 1–2 terminated cleanly, all 11 downloading peers received both files, and `large.bin` MD5 verified (`3278bf825caa374a94f8ee4dc251c5e7`).
+- **Two-Machine / 13-Peer Runs:** Verified two-machine connectivity (`10.84.196.132:3490` tracker and `10.84.196.163` peer host running Peers 1–13 on ports `4001`–`4013`), `createtracker` responses, `t=30s`/`90s` progression, peer termination, multi-peer chunk downloads (including Peer 5 downloading `large.bin` from `10.84.196.163:4002`), end-to-end completion (`207s` / `287s` runs), and matching `large.bin` MD5 digests (`1e4734d0af8be70f8b678842376c32f7`).
 
-```bash
-dd if=/dev/urandom of=peer1/shared/large_test_1500.bin bs=1M count=1536
-```
+## References & Tools
 
-This command generates a 1.5 GiB binary file containing random data.
-
-A reproducible file generation script, `generate_test_file.sh`, is included in the project. Run it using:
-
-```bash
-chmod +x generate_test_file.sh
-./generate_test_file.sh
-```
-
-The script preserves the existing test file if it is already present and displays its size and MD5 checksum.
-
-### Test Procedure
-
-1. Generate the large binary test file.
-2. Start the tracker server using `./tracker`.
-3. Start the source peer using `cd peer1 && ./peer`.
-4. Register the test file at the peer prompt:
-
-   ```
-   share large_test_1500.bin Large file transfer test
-   ```
-
-5. Start the downloading peer in a separate terminal using `cd peer2 && ./peer` from the project root.
-6. Request the file at the peer prompt:
-
-   ```
-   GET large_test_1500.bin.track
-   ```
-
-7. Measure the download duration.
-8. Verify file integrity by comparing the original and downloaded file checksums from the project root:
-
-   ```bash
-   md5sum peer1/shared/large_test_1500.bin peer2/shared/large_test_1500.bin
-   ```
-
-### Test Results
-- Test file: `large_test_1500.bin`
-- File size: 1,610,612,736 bytes (1.5 GiB)
-- Number of peers: 2 (Peer 1 and Peer 2)
-- Test environment: Ubuntu WSL2, localhost (127.0.0.1)
-- Download threads: 3
-- Download progress: 100%
-- Observed test interval: 136 seconds (2 minutes 16 seconds)
-- Timing method: Manual timestamps, including terminal switching overhead
-- File integrity: MD5 verified successfully
-- Tracker updates: Successful
-- Test status: File transfer successful; exact download duration not independently verified
-
-## References
-- Linux Manual Pages: https://man7.org/linux/man-pages/
+- Beej, Brian "Beej". *Beej's Guide to Network Programming: Using Internet Sockets* (1995–2001).
+- Oracle Solaris / POSIX Architecture & Network Reference: https://docs.oracle.com/cd/E19048-01/chorus5/806-6897/architecture-9/index.html
+- Linux Manual Pages (`pthreads`, `md5sum`): https://man7.org/linux/man-pages/ and https://man7.org/linux/man-pages/man1/md5sum.1.html
 - GNU GCC Documentation: https://gcc.gnu.org/onlinedocs/
-- POSIX Threads Documentation: https://man7.org/linux/man-pages/man7/pthreads.7.html
-
-## Notes
-• .sh files: Human-readable shell script interpreted line-by-line by the OS to automate commands
-
-• .c files: The C source code that must be compiled into machine code before execution
-
-• .bin files: Non-readable compiled binary data / machine code executed directly by hardware/installers
-
-
-
-## Final Demo Testing (13 Peers)
-
-### Test Environment
-
-- Test date: December 7, 2026
-- Operating system: Ubuntu WSL2
-- Network: Localhost (127.0.0.1)
-- Total peers: 13
-- Small file: small.bin (1 MiB)
-- Large file: large.bin (200 MiB)
-
-### Test Results
-
-- Tracker and all 13 peer executables compiled successfully.
-- Peers 1 and 2 registered their files successfully.
-- Peers 3–8 started at 30 seconds.
-- Peers 9–13 started at 90 seconds.
-- Peers 1 and 2 terminated successfully.
-- All 11 downloading peers received both files.
-- All 22 downloaded files passed byte-by-byte verification.
-- Peer 13 downloaded segments from Peers 3, 4, and 5.
-
-### MD5 Verification
-
-The original large file from Peer 2 and the downloaded
-large file from Peer 13 produced matching MD5 checksums:
-
-`3278bf825caa374a94f8ee4dc251c5e7`
-
-### Remaining Testing
-
-- Verify the minimum 80-second download requirement.
-- Verify transfer timing after seed termination.
-- Rehearse the final demo using two physical computers.
-- Verify the complete demonstration fits within five minutes.
+- Standard C headers (`<stdio.h>`, `<stdlib.h>`, `<string.h>`, `<ctype.h>`, `<errno.h>`, `<limits.h>`, `<time.h>`, `<stdarg.h>`, `<stdint.h>`, `<signal.h>`), POSIX headers (`<sys/socket.h>`, `<netinet/in.h>`, `<netinet/tcp.h>`, `<arpa/inet.h>`, `<pthread.h>`, `<unistd.h>`, `<fcntl.h>`, `<dirent.h>`, `<sys/stat.h>`, `<sys/types.h>`, `<sys/select.h>`, `<sys/time.h>`, `<strings.h>`), build/script tools (`gcc`, `make`, `bash`), and diagnostic utilities (`nc`, `ping`, `lsof`, `stat`, `dd`, `grep`, `pkill`, `caffeinate`, `md5sum` / `md5`).
+```[cite: 5, 6, 7, 8, 9]
