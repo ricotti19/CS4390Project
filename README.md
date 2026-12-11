@@ -18,7 +18,7 @@ A multi-threaded peer-to-peer (P2P) file-sharing system written in C using POSIX
 ## Project Architecture & Code Design
 
 ### Tracker Server (`tracker.c`)
-- **Config & Startup:** `config_file()` reads and validates config values; `load_config()` loads the server port, shared `.track` directory, and dead-peer timeout from `sconfig`; `main()` ignores `SIGPIPE`, initializes `shared_dir`, sets up the TCP listener (`socket`, `SO_REUSEADDR`, `bind`, `listen`), and accepts connections into detached per-connection worker threads.
+- **Config & Startup:** `config_line()` reads and validates config values; `load_config()` loads the server port, shared `.track` directory, and dead-peer timeout from `sconfig`; `main()` ignores `SIGPIPE`, initializes `shared_dir`, sets up the TCP listener (`socket`, `SO_REUSEADDR`, `bind`, `listen`), and accepts connections into detached per-connection worker threads.
 - **Validation & Reply Helpers:** `reply()` formats/sends responses and checks send completion; `valid_md5()` checks for a 32-character hex digest; `valid_Ip()` validates IPv4 strings with `inet_pton(AF_INET, ...)`; `valid_port()` parses and bounds-checks ports (`1..65535`).
 - **Track & Command Handlers:** `Update_track()` atomically rewrites `<path>` via `<path>.tmp` and `rename()` while refreshing peer byte ranges/timestamps and pruning expired peers; `Handle_createtracker()` registers complete shared files; `Handle_updatetracker()` updates active peer ranges/timestamps; `Handle_list()` scans `*.track` files in `shared_dir`; `Handle_get()` validates `.track` names, reads/hashes under `file_lock`, releases the lock before sending over the socket, and streams the `.track` payload with MD5 footer.
 
