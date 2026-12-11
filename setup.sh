@@ -39,6 +39,7 @@ for i in $(seq 1 13); do
     mkdir -p $p/shared $p/cache
     printf "%s\n%s\n900\n" "$TRACKER_PORT" "$TRACKER_IP" > $p/clientThreadConfig.cfg
     printf "%s\nshared\n" "$((4000 + i))" > $p/serverThreadConfig.cfg
+    printf "1200\n" > $p/serveDelay.cfg  
 done
 
 # Peer 1 shares only the small file (Peer 2's large file comes from generate_test_file.sh)
